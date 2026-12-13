@@ -1,0 +1,27 @@
+# Build artifacts
+target/
+dist/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Vault data (portable mode)
+boveda_datos/
+
+# Test artifacts
+*.tmp
+*.log
+
+# Research
+research_findings.json
+
+# Build scripts output
+serve_out.txt
+serve_err.txt

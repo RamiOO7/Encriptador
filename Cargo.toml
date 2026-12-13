@@ -1,0 +1,62 @@
+[package]
+name = "boveda"
+version = "0.4.0"
+edition = "2021"
+description = "Bóveda cifrada personal con contraseña única (Argon2id + AES-256-GCM) - App de escritorio con interfaz web"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+aes-gcm = { version = "0.10", features = ["stream"] }
+argon2 = "0.5"
+hkdf = "0.12"
+sha2 = "0.10"
+rand = { version = "0.8", features = ["std"] }
+libc = { version = "0.2", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rpassword = "7"
+zeroize = "1"
+anyhow = "1"
+hex = "0.4"
+walkdir = "2"
+dirs = "5"
+toml = "0.8"
+zxcvbn = "3"
+subtle = "2"
+colored = "2"
+clap = { version = "4", features = ["derive", "env"] }
+clap_complete = "4"
+indicatif = "0.17"
+
+# Web server (axum + tower-http for middleware) - optional for serve feature
+axum = { version = "0.7", features = ["multipart"], optional = true }
+tower-http = { version = "0.5", features = ["trace"], optional = true }
+tokio = { version = "1", features = ["fs", "io-util", "net", "signal", "rt-multi-thread", "time", "macros"], optional = true }
+http = { version = "1", optional = true }
+mime_guess = { version = "2.0", optional = true }
+
+# Session/cookie handling
+cookie = { version = "0.18", features = ["secure"], optional = true }
+time = { version = "0.3", optional = true }
+
+# Async stream for streaming responses
+async-stream = { version = "0.3", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+serial_test = "3"
+reqwest = { version = "0.12", features = ["json", "multipart", "stream", "cookies", "gzip", "rustls-tls"] }
+http-body-util = "0.1"
+tower = { version = "0.4", features = ["util"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+codegen-units = 1
+
+[features]
+default = ["serve"]
+serve = ["axum", "tower-http", "tokio", "http", "mime_guess", "cookie", "time", "async-stream"]
+mlock = ["mlock-sys"]
+mlock-sys = ["libc"]

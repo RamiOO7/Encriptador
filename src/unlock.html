@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light dark">
+<title>Bóveda - Desbloquear</title>
+<style>
+*,*::before,*::after{box-sizing:border-box}
+:root{--bg:#fafafa;--card:#fff;--text:#1a1a1a;--muted:#6b7280;--primary:#2563eb;--primary-hover:#1d4ed8;--danger:#dc2626;--danger-bg:#fef2f2;--danger-border:#fecaca;--warn-bg:#fffbeb;--warn-border:#fde68a;--warn-text:#92400e;--success:#16a34a;--border:#e5e7eb;--shadow:0 1px 3px rgba(0,0,0,.1);--radius:8px;--focus:0 0 0 3px rgba(37,99,235,.4)}
+@media (prefers-color-scheme:dark){:root{--bg:#111827;--card:#1f2937;--text:#e5e7eb;--muted:#9ca3af;--primary:#3b82f6;--primary-hover:#60a5fa;--danger:#f87171;--danger-bg:#450a0a;--danger-border:#991b1b;--warn-bg:#422006;--warn-border:#854d0e;--warn-text:#fde68a;--success:#22c55e;--border:#374151;--shadow:0 1px 3px rgba(0,0,0,.3);--focus:0 0 0 3px rgba(59,130,246,.4)}}
+html,body{height:100%}
+body{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:1rem;line-height:1.6}
+.container{width:100%;max-width:420px}
+.card{background:var(--card);border-radius:var(--radius);padding:2rem;box-shadow:var(--shadow);border:1px solid var(--border)}
+.logo{font-size:3rem;text-align:center;margin-bottom:.5rem}
+h1{font-size:1.5rem;font-weight:600;text-align:center;margin:0 0 .5rem}
+.subtitle{text-align:center;color:var(--muted);margin:0 0 1.5rem}
+.field{margin-bottom:1rem}
+.label{display:block;font-weight:500;margin-bottom:.5rem}
+.input-wrapper{position:relative}
+input[type="password"],input[type="text"]{width:100%;padding:.75rem 2.75rem .75rem .75rem;border:1px solid var(--border);border-radius:var(--radius);font-size:1rem;background:var(--card);color:var(--text);transition:border-color .2s,box-shadow .2s}
+input:focus{outline:none;border-color:var(--primary);box-shadow:var(--focus)}
+.toggle-btn{position:absolute;right:.5rem;top:50%;transform:translateY(-50%);background:none;border:none;color:var(--muted);cursor:pointer;padding:.375rem;font-size:1rem;line-height:1;border-radius:6px}
+.toggle-btn:hover{color:var(--text)}
+.toggle-btn:focus-visible{outline:none;box-shadow:var(--focus)}
+.strength-meter{height:6px;background:var(--border);border-radius:3px;margin-top:.5rem;overflow:hidden}
+.strength-bar{height:100%;width:0%;transition:width .3s,background .3s}
+.strength-bar.weak{background:var(--danger);width:25%}
+.strength-bar.fair{background:#f59e0b;width:50%}
+.strength-bar.good{background:#22c55e;width:75%}
+.strength-bar.strong{background:var(--success);width:100%}
+.strength-text{font-size:.75rem;color:var(--muted);margin-top:.25rem;text-align:right}
+.notice{background:var(--warn-bg);border:1px solid var(--warn-border);color:var(--warn-text);padding:.75rem 1rem;border-radius:var(--radius);font-size:.875rem;margin-bottom:1rem}
+.btn{width:100%;padding:.875rem 1.5rem;border:none;border-radius:var(--radius);font-size:1rem;font-weight:600;cursor:pointer;transition:background .2s,transform .1s}
+.btn-primary{background:var(--primary);color:#fff}
+.btn-primary:hover:not(:disabled){background:var(--primary-hover)}
+.btn-primary:active:not(:disabled){transform:scale(.98)}
+.btn:focus-visible{outline:none;box-shadow:var(--focus)}
+.btn:disabled{opacity:.6;cursor:not-allowed}
+.spinner{display:inline-block;width:1rem;height:1rem;border:2px solid #fff;border-right-color:transparent;border-radius:50%;animation:spin .8s linear infinite;margin-right:.5rem;vertical-align:middle}
+@keyframes spin{to{transform:rotate(360deg)}}
+.error{color:var(--danger);background:var(--danger-bg);border:1px solid var(--danger-border);padding:.75rem 1rem;border-radius:var(--radius);margin-bottom:1rem;font-size:.875rem;display:none}
+.error.visible{display:block}
+.footer{text-align:center;margin:1.5rem 0 0;color:var(--muted);font-size:.8125rem}
+.hidden{display:none!important}
+</style>
+</head>
+<body data-create="{{CREATE_VAULT}}">
+<div class="container">
+<div class="card">
+<div class="logo" aria-hidden="true">🔐</div>
+<h1>Bóveda cifrada</h1>
+
+<section id="unlock-section">
+<p class="subtitle">Introduce tu contraseña para acceder</p>
+<form id="unlock-form" novalidate>
+<div class="field">
+<label class="label" for="password">Contraseña</label>
+<div class="input-wrapper">
+<input type="password" id="password" name="password" autocomplete="current-password" required>
+<button type="button" class="toggle-btn" data-toggle="password" aria-label="Mostrar u ocultar la contraseña" aria-pressed="false">👁</button>
+</div>
+</div>
+<div id="error" class="error" role="alert"></div>
+<button type="submit" class="btn btn-primary" id="unlock-btn">Desbloquear</button>
+</form>
+</section>
+
+<section id="create-section" class="hidden">
+<p class="subtitle">No existe ninguna bóveda. Crea una nueva.</p>
+<div class="notice">Si olvidas la contraseña, <strong>los datos no se pueden recuperar</strong>. Elige una frase de varias palabras y guárdala en un sitio seguro.</div>
+<form id="create-form" novalidate>
+<div class="field">
+<label class="label" for="new-password">Contraseña (mín. 12 caracteres)</label>
+<div class="input-wrapper">
+<input type="password" id="new-password" name="password" autocomplete="new-password" required minlength="12" aria-describedby="strength-text">
+<button type="button" class="toggle-btn" data-toggle="new-password confirm-password" aria-label="Mostrar u ocultar las contraseñas" aria-pressed="false">👁</button>
+</div>
+<div class="strength-meter" role="progressbar" id="strength-meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Fuerza estimada de la contraseña">
+<div id="strength-bar" class="strength-bar"></div>
+</div>
+<div id="strength-text" class="strength-text">Introduce una contraseña</div>
+</div>
+<div class="field">
+<label class="label" for="confirm-password">Repite la contraseña</label>
+<div class="input-wrapper">
+<input type="password" id="confirm-password" name="confirm" autocomplete="new-password" required>
+</div>
+</div>
+<div id="create-error" class="error" role="alert"></div>
+<button type="submit" class="btn btn-primary" id="create-btn">Crear bóveda</button>
+</form>
+</section>
+
+<p class="footer">Todo se procesa en tu equipo: nada sale de este ordenador.</p>
+</div>
+</div>
+<script>
+(function () {
+'use strict';
+
+const $ = id => document.getElementById(id);
+const MIN_LEN = 12;
+let redirecting = false;
+
+function showError(el, msg) { el.textContent = msg; el.classList.add('visible'); }
+function clearError(el) { el.textContent = ''; el.classList.remove('visible'); }
+
+function setBusy(btn, busy, label) {
+btn.disabled = busy;
+btn.textContent = '';
+if (busy) {
+const s = document.createElement('span');
+s.className = 'spinner';
+btn.append(s, label);
+} else {
+btn.textContent = label;
+}
+}
+
+async function postJson(path, payload) {
+const res = await fetch(path, {
+method: 'POST',
+headers: { 'Content-Type': 'application/json' },
+credentials: 'include',
+body: JSON.stringify(payload)
+});
+let data = {};
+try { data = await res.json(); } catch (_) { /* respuesta sin JSON */ }
+return { res, data };
+}
+
+// Mostrar / ocultar contraseña (un botón puede controlar varios campos)
+document.querySelectorAll('[data-toggle]').forEach(btn => {
+btn.addEventListener('click', () => {
+const ids = btn.dataset.toggle.split(' ');
+const show = $(ids[0]).type === 'password';
+ids.forEach(id => { $(id).type = show ? 'text' : 'password'; });
+btn.textContent = show ? '🙈' : '👁';
+btn.setAttribute('aria-pressed', String(show));
+});
+});
+
+// Estimación orientativa de la fuerza. La validación REAL la hace el servidor (zxcvbn):
+// aquí solo se avisa, no se bloquea.
+function estimateBits(pw) {
+if (!pw) return 0;
+let pool = 0;
+if (/[a-z]/.test(pw)) pool += 26;
+if (/[A-Z]/.test(pw)) pool += 26;
+if (/[0-9]/.test(pw)) pool += 10;
+if (/[^a-zA-Z0-9]/.test(pw)) pool += 33;
+const uniq = new Set(pw).size;
+const effective = Math.min(pw.length, uniq * 2); // penaliza repeticiones
+return effective * Math.log2(pool || 1);
+}
+
+function updateStrength(pw) {
+const bar = $('strength-bar');
+const text = $('strength-text');
+const meter = $('strength-meter');
+const bits = estimateBits(pw);
+bar.className = 'strength-bar';
+let label, pct;
+if (!pw) { label = 'Introduce una contraseña'; pct = 0; }
+else if (bits < 40) { bar.classList.add('weak'); label = 'Muy débil'; pct = 25; }
+else if (bits < 60) { bar.classList.add('weak'); label = 'Débil'; pct = 25; }
+else if (bits < 80) { bar.classList.add('fair'); label = 'Aceptable'; pct = 50; }
+else if (bits < 100) { bar.classList.add('good'); label = 'Buena'; pct = 75; }
+else { bar.classList.add('strong'); label = 'Fuerte'; pct = 100; }
+text.textContent = pw ? label + ' (estimación orientativa)' : label;
+meter.setAttribute('aria-valuenow', String(pct));
+}
+$('new-password').addEventListener('input', e => updateStrength(e.target.value));
+
+// Desbloquear
+$('unlock-form').addEventListener('submit', async ev => {
+ev.preventDefault();
+const btn = $('unlock-btn');
+const err = $('error');
+const input = $('password');
+clearError(err);
+if (!input.value) { showError(err, 'Introduce la contraseña'); return; }
+setBusy(btn, true, 'Desbloqueando...');
+try {
+const { res, data } = await postJson('/unlock', { password: input.value });
+if (!res.ok) {
+showError(err, data.error || ('Error desconocido (HTTP ' + res.status + ')'));
+return;
+}
+input.value = '';
+redirecting = true;
+window.location.replace(data.redirect || '/app');
+} catch (e) {
+showError(err, 'Error de conexión: ' + e.message);
+} finally {
+if (!redirecting) setBusy(btn, false, 'Desbloquear');
+}
+});
+
+// Crear bóveda
+$('create-form').addEventListener('submit', async ev => {
+ev.preventDefault();
+const btn = $('create-btn');
+const err = $('create-error');
+const pw = $('new-password').value;
+const pw2 = $('confirm-password').value;
+clearError(err);
+if (pw.length < MIN_LEN) { showError(err, 'Mínimo ' + MIN_LEN + ' caracteres'); return; }
+if (pw !== pw2) { showError(err, 'Las contraseñas no coinciden'); return; }
+setBusy(btn, true, 'Creando...');
+try {
+const { res, data } = await postJson('/create', { password: pw });
+if (!res.ok) {
+showError(err, data.error || ('Error creando la bóveda (HTTP ' + res.status + ')'));
+return;
+}
+$('new-password').value = '';
+$('confirm-password').value = '';
+redirecting = true;
+window.location.replace(data.redirect || '/app');
+} catch (e) {
+showError(err, 'Error de conexión: ' + e.message);
+} finally {
+if (!redirecting) setBusy(btn, false, 'Crear bóveda');
+}
+});
+
+// Modo: el servidor sustituye data-create por "true" si no existe ninguna bóveda
+if (document.body.dataset.create === 'true') {
+$('unlock-section').classList.add('hidden');
+$('create-section').classList.remove('hidden');
+$('new-password').focus();
+} else {
+$('password').focus();
+}
+})();
+</script>
+</body>
+</html>

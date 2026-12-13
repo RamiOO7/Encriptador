@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Bóveda - Archivos</title>
+<style>
+*,*::before,*::after{box-sizing:border-box}
+:root{--bg:#fafafa;--card:#fff;--text:#1a1a1a;--muted:#6b7280;--primary:#2563eb;--primary-hover:#1d4ed8;--danger:#dc2626;--danger-bg:#fef2f2;--danger-border:#fecaca;--success:#16a34a;--border:#e5e7eb;--shadow:0 1px 3px rgba(0,0,0,.1);--radius:8px;--focus:0 0 0 3px rgba(37,99,235,.4);--toast-bg:#374151;--toast-text:#fff}
+@media (prefers-color-scheme:dark){:root{--bg:#111827;--card:#1f2937;--text:#e5e7eb;--muted:#9ca3af;--primary:#3b82f6;--primary-hover:#60a5fa;--danger:#f87171;--danger-bg:#7f1d1d;--danger-border:#991b1b;--success:#22c55e;--border:#374151;--shadow:0 1px 3px rgba(0,0,0,.3);--focus:0 0 0 3px rgba(59,130,246,.4);--toast-bg:#4b5563}}
+html,body{height:100%}
+body{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);margin:0;display:flex;flex-direction:column;min-height:100vh;line-height:1.6}
+header{background:var(--card);border-bottom:1px solid var(--border);padding:1rem 1.5rem;position:sticky;top:0;z-index:100;box-shadow:var(--shadow)}
+.header-content{max-width:1200px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+.logo{font-size:1.5rem;font-weight:700;color:var(--text);text-decoration:none;display:flex;align-items:center;gap:.5rem}
+.lock-status{display:flex;align-items:center;gap:.5rem;font-size:.875rem;color:var(--muted)}
+.lock-status.locked{color:var(--danger)}
+.lock-status .dot{width:8px;height:8px;border-radius:50%;background:var(--success)}
+.lock-status.locked .dot{background:var(--danger);animation:pulse 1.5s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.5}}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:.5rem;padding:.5rem 1rem;border:none;border-radius:var(--radius);font-size:.875rem;font-weight:600;cursor:pointer;transition:background .2s,transform .1s;text-decoration:none}
+.btn-sm{padding:.375rem .75rem;font-size:.8125rem}
+.btn-primary{background:var(--primary);color:#fff}
+.btn-primary:hover:not(:disabled){background:var(--primary-hover)}
+.btn-primary:active:not(:disabled){transform:scale(.98)}
+.btn-danger{background:var(--danger);color:#fff}
+.btn-danger:hover:not(:disabled){background:#b91c1c}
+.btn-secondary{background:var(--border);color:var(--text)}
+.btn-secondary:hover:not(:disabled){background:#d1d5db}
+@media (prefers-color-scheme:dark){.btn-secondary{background:#4b5563;color:#fff}.btn-secondary:hover:not(:disabled){background:#6b7280}}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn-icon{width:36px;height:36px;padding:0}
+main{flex:1;max-width:1200px;width:100%;margin:0 auto;padding:1.5rem;display:flex;flex-direction:column;gap:1rem}
+.toolbar{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+.search-box{flex:1;min-width:200px;position:relative}
+.search-box input{width:100%;padding:.5rem 1rem .5rem 2.5rem;border:1px solid var(--border);border-radius:var(--radius);font-size:.875rem;background:var(--card);color:var(--text)}
+.search-box input:focus{outline:none;border-color:var(--primary);box-shadow:var(--focus)}
+.search-box svg{position:absolute;left:.75rem;top:50%;transform:translateY(-50%);width:18px;height:18px;color:var(--muted)}
+.upload-area{border:2px dashed var(--border);border-radius:var(--radius);padding:2rem;text-align:center;transition:border-color .2s,background .2s;cursor:pointer}
+.upload-area:hover,.upload-area.drag-over{border-color:var(--primary);background:rgba(37,99,235,.05)}
+.upload-area.drag-over{transform:scale(1.01)}
+.upload-area input{display:none}
+.upload-icon{font-size:2rem;margin-bottom:.5rem}
+.upload-text{color:var(--muted);font-size:.875rem}
+.table-wrap{overflow-x:auto;background:var(--card);border-radius:var(--radius);border:1px solid var(--border);box-shadow:var(--shadow);flex:1;min-height:0}
+table{width:100%;border-collapse:collapse;font-size:.875rem}
+th,td{padding:.75rem 1rem;text-align:left;border-bottom:1px solid var(--border);white-space:nowrap}
+th{background:var(--bg);font-weight:600;color:var(--muted);font-size:.75rem;text-transform:uppercase;letter-spacing:.05em;position:sticky;top:0;z-index:10}
+tr:last-child td{border-bottom:none}
+tr:hover td{background:var(--bg)}
+.file-icon{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:6px;background:var(--bg);font-size:1.125rem;flex-shrink:0}
+.file-name{display:flex;align-items:center;gap:.5rem;font-weight:500;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.file-size{font-variant-numeric:tabular-nums;color:var(--muted);width:100px}
+.file-date{color:var(--muted);width:160px}
+.file-actions{display:flex;gap:.25rem}
+.btn-icon-only{width:32px;height:32px;padding:0;display:flex;align-items:center;justify-content:center;border-radius:6px;background:transparent;color:var(--muted);border:none;cursor:pointer;transition:background .2s,color .2s}
+.btn-icon-only:hover{background:var(--bg);color:var(--text)}
+.btn-icon-only.danger:hover{background:var(--danger-bg);color:var(--danger)}
+.empty-state{padding:3rem 2rem;text-align:center;color:var(--muted)}
+.empty-icon{font-size:3rem;margin-bottom:1rem;opacity:.5}
+.progress-container{position:fixed;bottom:1rem;right:1rem;z-index:1000;display:flex;flex-direction:column;gap:.5rem;max-width:320px}
+.progress-item{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:.75rem;box-shadow:var(--shadow);animation:slideIn .3s ease}
+@keyframes slideIn{from{opacity:0;transform:translateX(100%)}to{opacity:1;transform:translateX(0)}}
+.progress-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:.25rem;font-size:.8125rem}
+.progress-name{font-weight:500;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.progress-bar{height:6px;background:var(--border);border-radius:3px;overflow:hidden}
+.progress-fill{height:100%;background:var(--primary);border-radius:3px;transition:width .3s; width:0%}
+.progress-status{font-size:.75rem;color:var(--muted);margin-top:.25rem;display:flex;justify-content:space-between}
+.toast-container{position:fixed;bottom:1rem;left:1rem;z-index:2000;display:flex;flex-direction:column;gap:.5rem}
+.toast{background:var(--toast-bg);color:var(--toast-text);padding:.75rem 1rem;border-radius:var(--radius);box-shadow:var(--shadow);display:flex;align-items:center;gap:.75rem;animation:slideInUp .3s ease;max-width:360px}
+@keyframes slideInUp{from{opacity:0;transform:translateY(100%)}to{opacity:1;transform:translateY(0)}}
+.toast.success{border-left:4px solid var(--success)}
+.toast.error{border-left:4px solid var(--danger)}
+.toast.warning{border-left:4px solid #f59e0b}
+.toast-info{border-left:4px solid var(--primary)}
+.toast-close{margin-left:auto;background:none;border:none;color:inherit;cursor:pointer;padding:.25rem;opacity:.7}
+.toast-close:hover{opacity:1}
+.modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;z-index:3000;padding:1rem;opacity:0;visibility:hidden;transition:opacity .2s,visibility .2s}
+.modal-overlay.visible{opacity:1;visibility:visible}
+.modal{background:var(--card);border-radius:var(--radius);padding:1.5rem;max-width:420px;width:100%;box-shadow:0 10px 40px rgba(0,0,0,.2);transform:scale(.95);transition:transform .2s}
+.modal-overlay.visible .modal{transform:scale(1)}
+.modal h3{margin:0 0 1rem;font-size:1.125rem}
+.modal p{margin:0 0 1.5rem;color:var(--muted)}
+.modal-actions{display:flex;justify-content:flex-end;gap:.5rem}
+@media (max-width:600px){.header-content{justify-content:center}.toolbar{flex-direction:column;align-items:stretch}.search-box{min-width:100%}.file-name{max-width:150px}.file-date{display:none}th:nth-child(4),td:nth-child(4){display:none}.progress-container{left:1rem;right:1rem;bottom:1rem}.toast-container{left:1rem;right:1rem}}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+</style>
+</head>
+<body>
+<header role="banner">
+<div class="header-content">
+<a href="#" class="logo" aria-label="Bóveda - Inicio">🔐 Bóveda</a>
+<div class="lock-status" id="lock-status" aria-live="polite">
+<span class="dot" aria-hidden="true"></span>
+<span id="lock-text">Bloqueada</span>
+<span id="lock-countdown" class="hidden"></span>
+</div>
+<div style="display:flex;gap:.5rem;align-items:center">
+<button class="btn btn-secondary btn-sm" id="lock-btn" onclick="lockVault()" title="Bloquear bóveda (L)">🔒 Bloquear</button>
+</div>
+</div>
+</header>
+<main role="main">
+<div class="toolbar">
+<div class="search-box" role="search">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+<input type="search" id="search-input" placeholder="Buscar archivos..." aria-label="Buscar archivos">
+</div>
+<div class="upload-area" id="upload-area" role="button" tabindex="0" aria-label="Subir archivos (arrastra y suelta o haz clic)">
+<input type="file" id="file-input" multiple webkitdirectory directory>
+<div class="upload-icon">📁</div>
+<div class="upload-text" id="upload-text">Arrastra archivos o carpetas aquí, o haz clic para seleccionar</div>
+</div>
+</div>
+<div class="table-wrap" role="region" aria-label="Lista de archivos" tabindex="0">
+<table id="files-table">
+<thead>
+<tr>
+<th scope="col">Nombre</th>
+<th scope="col">Tamaño</th>
+<th scope="col">Fecha</th>
+<th scope="col">Acciones</th>
+</tr>
+</thead>
+<tbody id="files-body">
+<tr class="empty-state"><td colspan="4"><div class="empty-icon">📂</div>Cargando...</td></tr>
+</tbody>
+</table>
+</div>
+</main>
+<div class="progress-container" id="progress-container" aria-live="polite" aria-label="Progreso de subida"></div>
+<div class="toast-container" id="toast-container" aria-live="assertive" aria-label="Notificaciones"></div>
+<div class="modal-overlay" id="delete-modal" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+<div class="modal">
+<h3 id="delete-modal-title">Eliminar archivo</h3>
+<p id="delete-modal-text">¿Estás seguro de que quieres eliminar <strong id="delete-filename"></strong>? Esta acción no se puede deshacer.</p>
+<div class="modal-actions">
+<button class="btn btn-secondary" onclick="closeDeleteModal()">Cancelar</button>
+<button class="btn btn-danger" id="confirm-delete-btn" onclick="confirmDelete()">Eliminar</button>
+</div>
+</div>
+</div>
+<script>
+// ==================== UTILIDADES ====================
+function escapeHtml(str) {
+return str.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#039;');
+}
+function formatSize(bytes) {
+if (bytes < 1024) return bytes + ' B';
+const units = ['KB','MB','GB','TB'];
+let i = 0;
+while (bytes >= 1024 && i < units.length - 1) { bytes /= 1024; i++; }
+return bytes.toFixed(i === 0 ? 0 : 1) + ' ' + units[i];
+}
+function formatDate(ts) {
+const d = new Date(ts);
+return d.toLocaleDateString('es-ES', { day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit' });
+}
+function getFileIcon(name) {
+const ext = name.split('.').pop()?.toLowerCase();
+const icons = {
+pdf:'📄', doc:'📝', docx:'📝', txt:'📝', md:'📝',
+jpg:'🖼', jpeg:'🖼', png:'🖼', gif:'🖼', webp:'🖼', svg:'🖼',
+zip:'📦', rar:'📦', '7z':'📦', tar:'📦', gz:'📦',
+mp3:'🎵', wav:'🎵', ogg:'🎵', flac:'🎵',
+mp4:'🎬', webm:'🎬', mov:'🎬', mkv:'🎬',
+xls:'📊', xlsx:'📊', csv:'📊',
+js:'📜', ts:'📜', html:'🌐', css:'🎨', json:'📋',
+py:'🐍', rs:'🦀', go:'🐹', java:'☕',
+};
+return icons[ext] || '📄';
+}
+function showToast(message, type = 'info', duration = 4000) {
+const container = document.getElementById('toast-container');
+const toast = document.createElement('div');
+toast.className = `toast ${type}`;
+toast.setAttribute('role', 'alert');
+toast.innerHTML = `<span>${escapeHtml(message)}</span><button class="toast-close" aria-label="Cerrar" onclick="this.parentElement.remove()">✕</button>`;
+container.appendChild(toast);
+if (duration > 0) setTimeout(() => toast.remove(), duration);
+}
+function showProgress(name) {
+const container = document.getElementById('progress-container');
+const item = document.createElement('div');
+item.className = 'progress-item';
+item.dataset.name = name;
+item.innerHTML = `
+<div class="progress-header"><span class="progress-name">${escapeHtml(name)}</span><span class="progress-percent">0%</span></div>
+<div class="progress-bar"><div class="progress-fill" style="width:0%"></div></div>
+<div class="progress-status"><span>Iniciando...</span><span>0 B / 0 B</span></div>
+`;
+container.appendChild(item);
+return {
+update: (loaded, total) => {
+const pct = total > 0 ? Math.round((loaded / total) * 100) : 0;
+item.querySelector('.progress-fill').style.width = pct + '%';
+item.querySelector('.progress-percent').textContent = pct + '%';
+item.querySelector('.progress-status').innerHTML = `<span>${pct}%</span><span>${formatSize(loaded)} / ${formatSize(total)}</span>`;
+},
+complete: (success, msg) => {
+item.querySelector('.progress-fill').style.width = '100%';
+item.querySelector('.progress-percent').textContent = '100%';
+item.querySelector('.progress-status').innerHTML = `<span class="${success ? 'success' : 'error'}">${escapeHtml(msg)}</span>`;
+setTimeout(() => item.remove(), 2000);
+}
+};
+}
+// ==================== ESTADO ====================
+let allEntries = [];
+let deleteTarget = null;
+let statusInterval = null;
+// ==================== API ====================
+async function api(path, options = {}) {
+const res = await fetch(path, {
+...options,
+headers: {
+'Content-Type': 'application/json',
+...options.headers
+},
+credentials: 'include'
+});
+if (res.status === 401) {
+window.location.href = '/';
+return null;
+}
+if (res.status === 403) {
+showToast('Acceso denegado (origen/host inválido)', 'error');
+return null;
+}
+return res;
+}
+async function loadEntries() {
+try {
+const res = await api('/api/list');
+if (!res) return;
+const data = await res.json();
+if (!res.ok) { showToast(data.error || 'Error cargando archivos', 'error'); return; }
+allEntries = data.entries || [];
+renderTable(allEntries);
+updateLockStatus();
+} catch (e) {
+showToast('Error de conexión: ' + e.message, 'error');
+}
+}
+async function lockVault() {
+try {
+const res = await api('/api/lock', { method: 'POST' });
+if (!res) return;
+const data = await res.json();
+if (data.redirect) window.location.href = data.redirect;
+} catch (e) {
+showToast('Error bloqueando: ' + e.message, 'error');
+}
+}
+async function checkStatus() {
+try {
+const res = await api('/api/status');
+if (!res) return;
+const data = await res.json();
+updateLockUI(data);
+} catch (e) {
+console.error('Status check failed:', e);
+}
+}
+function updateLockUI(data) {
+const statusEl = document.getElementById('lock-status');
+const textEl = document.getElementById('lock-text');
+const countdownEl = document.getElementById('lock-countdown');
+if (data.locked) {
+statusEl.classList.add('locked');
+textEl.textContent = 'Bloqueada';
+countdownEl.classList.add('hidden');
+} else {
+statusEl.classList.remove('locked');
+textEl.textContent = 'Desbloqueada';
+if (data.remaining_secs !== null && data.remaining_secs !== undefined && data.auto_lock_secs > 0) {
+countdownEl.classList.remove('hidden');
+countdownEl.textContent = ` (${data.remaining_secs}s)`;
+} else {
+countdownEl.classList.add('hidden');
+}
+}
+}
+function updateLockStatus() {
+checkStatus();
+if (statusInterval) clearInterval(statusInterval);
+statusInterval = setInterval(checkStatus, 1000);
+}
+// ==================== RENDER ====================
+function renderTable(entries) {
+const tbody = document.getElementById('files-body');
+if (entries.length === 0) {
+tbody.innerHTML = `<tr class="empty-state"><td colspan="4"><div class="empty-icon">📂</div>La bóveda está vacía</td></tr>`;
+return;
+}
+tbody.innerHTML = entries.map(e => `
+<tr data-name="${escapeHtml(e.name)}">
+<td>
+<div class="file-name">
+<span class="file-icon" aria-hidden="true">${getFileIcon(e.name)}</span>
+<span>${escapeHtml(e.name)}</span>
+</div>
+</td>
+<td class="file-size">${formatSize(e.size)}</td>
+<td class="file-date">${formatDate(e.mtime || Date.now())}</td>
+<td>
+<div class="file-actions">
+<button class="btn-icon-only" onclick="downloadFile('${escapeHtml(e.name)}')" title="Descargar" aria-label="Descargar ${escapeHtml(e.name)}">⬇</button>
+<button class="btn-icon-only danger" onclick="openDeleteModal('${escapeHtml(e.name)}')" title="Eliminar" aria-label="Eliminar ${escapeHtml(e.name)}">🗑</button>
+</div>
+</td>
+</tr>
+`).join('');
+}
+function filterTable(query) {
+const q = query.toLowerCase().trim();
+const rows = document.querySelectorAll('#files-body tr[data-name]');
+rows.forEach(row => {
+const name = row.dataset.name.toLowerCase();
+row.style.display = name.includes(q) ? '' : 'none';
+});
+}
+// ==================== UPLOAD ====================
+const uploadArea = document.getElementById('upload-area');
+const fileInput = document.getElementById('file-input');
+['dragenter','dragover'].forEach(e => uploadArea.addEventListener(e, ev => { ev.preventDefault(); ev.stopPropagation(); uploadArea.classList.add('drag-over'); }));
+['dragleave','drop'].forEach(e => uploadArea.addEventListener(e, ev => { ev.preventDefault(); ev.stopPropagation(); uploadArea.classList.remove('drag-over'); }));
+uploadArea.addEventListener('drop', ev => {
+const items = ev.dataTransfer.items;
+if (items) handleItems(items);
+});
+uploadArea.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', ev => handleFiles(ev.target.files));
+uploadArea.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); fileInput.click(); } });
+async function handleItems(items) {
+const entries = [];
+for (let i = 0; i < items.length; i++) {
+const item = items[i].webkitGetAsEntry();
+if (item) await traverseEntry(item, '', entries);
+}
+if (entries.length) await uploadFiles(entries);
+}
+async function handleFiles(fileList) {
+const entries = [];
+for (let i = 0; i < fileList.length; i++) {
+entries.push({ file: fileList[i], path: fileList[i].name });
+}
+if (entries.length) await uploadFiles(entries);
+}
+async function traverseEntry(entry, path, entries) {
+const fullPath = path ? `${path}/${entry.name}` : entry.name;
+if (entry.isFile) {
+entry.file(file => entries.push({ file, path: fullPath }), err => console.error(err));
+} else if (entry.isDirectory) {
+const reader = entry.createReader();
+const readEntries = () => reader.readEntries(async items => {
+for (const item of items) await traverseEntry(item, fullPath, entries);
+if (items.length) readEntries();
+});
+readEntries();
+}
+}
+async function uploadFiles(entries) {
+if (entries.length === 0) return;
+showToast(`Subiendo ${entries.length} archivo(s)...`, 'info', 2000);
+const formData = new FormData();
+for (const entry of entries) {
+formData.append('files', entry.file, entry.path);
+}
+const progressMap = {};
+for (const entry of entries) {
+progressMap[entry.path] = showProgress(entry.path);
+}
+try {
+const xhr = new XMLHttpRequest();
+await new Promise((resolve, reject) => {
+xhr.upload.addEventListener('progress', ev => {
+if (ev.lengthComputable) {
+for (const entry of entries) {
+const pct = Math.round((ev.loaded / ev.total) * 100);
+if (progressMap[entry.path]) {
+progressMap[entry.path].update(ev.loaded * (entry.file.size / ev.total), entry.file.size);
+}
+}
+}
+});
+xhr.addEventListener('load', () => {
+if (xhr.status >= 200 && xhr.status < 300) resolve(xhr.responseText);
+else reject(new Error(xhr.responseText || `HTTP ${xhr.status}`));
+});
+xhr.addEventListener('error', () => reject(new Error('Error de red')));
+xhr.open('POST', '/api/upload');
+xhr.withCredentials = true;
+xhr.send(formData);
+});
+const data = JSON.parse(xhr.responseText);
+if (data.success) {
+allEntries = data.entries;
+renderTable(allEntries);
+showToast(`${entries.length} archivo(s) subido(s) correctamente`, 'success');
+for (const entry of entries) progressMap[entry.path]?.complete(true, 'Completado');
+} else {
+throw new Error(data.error || 'Error subiendo');
+}
+} catch (e) {
+showToast('Error subiendo: ' + e.message, 'error');
+for (const p in progressMap) progressMap[p]?.complete(false, 'Error');
+}
+}
+// ==================== DOWNLOAD ====================
+async function downloadFile(name) {
+try {
+const res = await fetch(`/api/download/${encodeURIComponent(name)}`, {
+credentials: 'include'
+});
+if (res.status === 401) { window.location.href = '/'; return; }
+if (!res.ok) {
+const data = await res.json().catch(() => ({}));
+throw new Error(data.error || 'Error descargando');
+}
+const blob = await res.blob();
+const url = URL.createObjectURL(blob);
+const a = document.createElement('a');
+a.href = url;
+a.download = name;
+document.body.appendChild(a);
+a.click();
+a.remove();
+URL.revokeObjectURL(url);
+showToast(`Descargado: ${name}`, 'success');
+} catch (e) {
+showToast('Error descargando: ' + e.message, 'error');
+}
+}
+// ==================== DELETE ====================
+function openDeleteModal(name) {
+deleteTarget = name;
+document.getElementById('delete-filename').textContent = name;
+document.getElementById('delete-modal').classList.add('visible');
+document.getElementById('confirm-delete-btn').focus();
+}
+function closeDeleteModal() {
+deleteTarget = null;
+document.getElementById('delete-modal').classList.remove('visible');
+}
+async function confirmDelete() {
+if (!deleteTarget) return;
+const name = deleteTarget;
+closeDeleteModal();
+try {
+const res = await api('/api/delete', {
+method: 'DELETE',
+body: JSON.stringify({ name })
+});
+if (!res) return;
+const data = await res.json();
+if (!res.ok) throw new Error(data.error || 'Error eliminando');
+allEntries = data.entries;
+renderTable(allEntries);
+showToast(`Eliminado: ${name}`, 'success');
+} catch (e) {
+showToast('Error eliminando: ' + e.message, 'error');
+}
+}
+// ==================== SEARCH ====================
+document.getElementById('search-input').addEventListener('input', e => filterTable(e.target.value));
+// ==================== KEYBOARD ====================
+document.addEventListener('keydown', e => {
+if (e.key === 'l' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); lockVault(); }
+if (e.key === 'Escape') closeDeleteModal();
+});
+// ==================== INIT ====================
+loadEntries();
+</script>
+</body>
+</html>

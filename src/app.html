@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light dark">
+<title>Bóveda - Archivos</title>
+<style>
+*,*::before,*::after{box-sizing:border-box}
+:root{--bg:#fafafa;--card:#fff;--text:#1a1a1a;--muted:#6b7280;--primary:#2563eb;--primary-hover:#1d4ed8;--danger:#dc2626;--danger-bg:#fef2f2;--danger-border:#fecaca;--success:#16a34a;--border:#e5e7eb;--shadow:0 1px 3px rgba(0,0,0,.1);--radius:8px;--focus:0 0 0 3px rgba(37,99,235,.4);--toast-bg:#374151;--toast-text:#fff;--drop-bg:rgba(37,99,235,.06)}
+@media (prefers-color-scheme:dark){:root{--bg:#111827;--card:#1f2937;--text:#e5e7eb;--muted:#9ca3af;--primary:#3b82f6;--primary-hover:#60a5fa;--danger:#f87171;--danger-bg:#450a0a;--danger-border:#991b1b;--success:#22c55e;--border:#374151;--shadow:0 1px 3px rgba(0,0,0,.3);--focus:0 0 0 3px rgba(59,130,246,.4);--toast-bg:#4b5563;--toast-text:#fff;--drop-bg:rgba(59,130,246,.12)}}
+html,body{height:100%}
+body{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);margin:0;display:flex;flex-direction:column;min-height:100vh;line-height:1.6}
+.hidden{display:none!important}
+header{background:var(--card);border-bottom:1px solid var(--border);padding:1rem 1.5rem;position:sticky;top:0;z-index:100;box-shadow:var(--shadow)}
+.header-content{max-width:1000px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+.logo{font-size:1.5rem;font-weight:700;display:flex;align-items:center;gap:.5rem}
+.header-right{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}
+.lock-status{display:flex;align-items:center;gap:.5rem;font-size:.875rem;color:var(--muted)}
+.lock-status .dot{width:8px;height:8px;border-radius:50%;background:var(--success)}
+.lock-status.warning{color:var(--danger)}
+.lock-status.warning .dot{background:var(--danger);animation:pulse 1.2s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:.5rem;padding:.5rem 1rem;border:none;border-radius:var(--radius);font-size:.875rem;font-weight:600;cursor:pointer;transition:background .2s,transform .1s}
+.btn:focus-visible,.btn-icon-only:focus-visible,.sort-btn:focus-visible{outline:none;box-shadow:var(--focus)}
+.btn-sm{padding:.375rem .75rem;font-size:.8125rem}
+.btn-primary{background:var(--primary);color:#fff}
+.btn-primary:hover:not(:disabled){background:var(--primary-hover)}
+.btn-danger{background:var(--danger);color:#fff}
+.btn-danger:hover:not(:disabled){filter:brightness(.9)}
+.btn-secondary{background:var(--border);color:var(--text)}
+.btn-secondary:hover:not(:disabled){filter:brightness(.95)}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+main{flex:1;max-width:1000px;width:100%;margin:0 auto;padding:1.5rem;display:flex;flex-direction:column;gap:1rem}
+.upload-area{border:2px dashed var(--border);border-radius:var(--radius);padding:1.5rem;text-align:center;transition:border-color .2s,background .2s;cursor:pointer;background:var(--card)}
+.upload-area:hover,.upload-area:focus-visible,.upload-area.drag-over{border-color:var(--primary);background:var(--drop-bg);outline:none}
+.upload-icon{font-size:2rem;margin-bottom:.25rem}
+.upload-text{color:var(--muted);font-size:.875rem;margin-bottom:.75rem}
+.upload-actions{display:flex;gap:.5rem;justify-content:center;flex-wrap:wrap}
+.toolbar{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+.search-box{flex:1;min-width:200px}
+.search-box input{width:100%;padding:.5rem 1rem;border:1px solid var(--border);border-radius:var(--radius);font-size:.875rem;background:var(--card);color:var(--text)}
+.search-box input:focus{outline:none;border-color:var(--primary);box-shadow:var(--focus)}
+.count{font-size:.8125rem;color:var(--muted)}
+.table-wrap{overflow-x:auto;background:var(--card);border-radius:var(--radius);border:1px solid var(--border);box-shadow:var(--shadow)}
+table{width:100%;border-collapse:collapse;font-size:.875rem}
+th,td{padding:.75rem 1rem;text-align:left;border-bottom:1px solid var(--border)}
+th{background:var(--bg);font-weight:600;color:var(--muted);font-size:.75rem;text-transform:uppercase;letter-spacing:.05em;white-space:nowrap}
+tr:last-child td{border-bottom:none}
+tbody tr:hover td{background:var(--bg)}
+.sort-btn{background:none;border:none;color:inherit;font:inherit;text-transform:inherit;letter-spacing:inherit;cursor:pointer;padding:0;border-radius:4px}
+.sort-btn:hover{color:var(--text)}
+.file-name{display:flex;align-items:center;gap:.5rem;font-weight:500;min-width:0}
+.file-name .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px}
+.file-icon{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:6px;background:var(--bg);font-size:1.125rem;flex-shrink:0}
+.col-size{width:110px;font-variant-numeric:tabular-nums;color:var(--muted);white-space:nowrap}
+.col-actions{width:90px}
+.file-actions{display:flex;gap:.25rem}
+.btn-icon-only{width:32px;height:32px;padding:0;display:flex;align-items:center;justify-content:center;border-radius:6px;background:transparent;color:var(--muted);border:none;cursor:pointer;transition:background .2s,color .2s;font-size:1rem}
+.btn-icon-only:hover{background:var(--bg);color:var(--text)}
+.btn-icon-only.danger:hover{background:var(--danger-bg);color:var(--danger)}
+.empty-state td{padding:3rem 2rem;text-align:center;color:var(--muted)}
+.empty-icon{font-size:3rem;margin-bottom:.5rem;opacity:.5}
+.progress-container{position:fixed;bottom:1rem;right:1rem;z-index:1000;display:flex;flex-direction:column;gap:.5rem;width:min(320px,calc(100vw - 2rem))}
+.progress-item{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:.75rem;box-shadow:var(--shadow)}
+.progress-header{display:flex;justify-content:space-between;align-items:center;gap:.5rem;margin-bottom:.25rem;font-size:.8125rem}
+.progress-name{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.progress-bar{height:6px;background:var(--border);border-radius:3px;overflow:hidden}
+.progress-fill{height:100%;background:var(--primary);border-radius:3px;transition:width .2s;width:0%}
+.progress-fill.ok{background:var(--success)}
+.progress-fill.fail{background:var(--danger)}
+.progress-status{font-size:.75rem;color:var(--muted);margin-top:.25rem}
+.toast-container{position:fixed;bottom:1rem;left:1rem;z-index:2000;display:flex;flex-direction:column;gap:.5rem;max-width:min(360px,calc(100vw - 2rem))}
+.toast{background:var(--toast-bg);color:var(--toast-text);padding:.75rem 1rem;border-radius:var(--radius);box-shadow:var(--shadow);display:flex;align-items:center;gap:.75rem;border-left:4px solid var(--primary)}
+.toast.success{border-left-color:var(--success)}
+.toast.error{border-left-color:var(--danger)}
+.toast.warning{border-left-color:#f59e0b}
+.toast-close{margin-left:auto;background:none;border:none;color:inherit;cursor:pointer;padding:.25rem;opacity:.7}
+.toast-close:hover{opacity:1}
+.modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;z-index:3000;padding:1rem;opacity:0;visibility:hidden;transition:opacity .2s,visibility .2s}
+.modal-overlay.visible{opacity:1;visibility:visible}
+.modal{background:var(--card);border-radius:var(--radius);padding:1.5rem;max-width:420px;width:100%;box-shadow:0 10px 40px rgba(0,0,0,.3)}
+.modal h3{margin:0 0 1rem;font-size:1.125rem}
+.modal p{margin:0 0 1.5rem;color:var(--muted);overflow-wrap:anywhere}
+.modal-actions{display:flex;justify-content:flex-end;gap:.5rem}
+@media (max-width:600px){.header-content{justify-content:center}.file-name .name{max-width:160px}.col-size{width:80px}}
+</style>
+</head>
+<body>
+<header>
+<div class="header-content">
+<span class="logo"><span aria-hidden="true">🔐</span> Bóveda</span>
+<div class="header-right">
+<div class="lock-status" id="lock-status" aria-live="polite">
+<span class="dot" aria-hidden="true"></span>
+<span id="lock-text">Desbloqueada</span>
+<span id="lock-countdown" class="hidden"></span>
+</div>
+<button type="button" class="btn btn-secondary btn-sm" id="lock-btn" title="Bloquear bóveda (Alt+L)">🔒 Bloquear</button>
+</div>
+</div>
+</header>
+
+<main>
+<div class="upload-area" id="upload-area" role="button" tabindex="0" aria-label="Subir archivos: arrastra y suelta, o pulsa para elegir">
+<div class="upload-icon" aria-hidden="true">📁</div>
+<div class="upload-text">Arrastra archivos o carpetas aquí, o elige con los botones</div>
+<div class="upload-actions">
+<button type="button" class="btn btn-primary btn-sm" id="pick-files">Elegir archivos</button>
+<button type="button" class="btn btn-secondary btn-sm" id="pick-folder">Elegir carpeta</button>
+</div>
+<input type="file" id="file-input" class="hidden" multiple>
+<input type="file" id="dir-input" class="hidden" webkitdirectory>
+</div>
+
+<div class="toolbar">
+<div class="search-box" role="search">
+<input type="search" id="search-input" placeholder="Buscar archivos..." aria-label="Buscar archivos">
+</div>
+<span class="count" id="count" aria-live="polite"></span>
+</div>
+
+<div class="table-wrap" role="region" aria-label="Lista de archivos" tabindex="0">
+<table>
+<thead>
+<tr>
+<th scope="col" id="th-name" aria-sort="ascending"><button type="button" class="sort-btn" data-sort="name">Nombre <span class="sort-ind" aria-hidden="true">▲</span></button></th>
+<th scope="col" id="th-size" aria-sort="none"><button type="button" class="sort-btn" data-sort="size">Tamaño <span class="sort-ind" aria-hidden="true"></span></button></th>
+<th scope="col">Acciones</th>
+</tr>
+</thead>
+<tbody id="files-body">
+<tr class="empty-state"><td colspan="3">Cargando...</td></tr>
+</tbody>
+</table>
+</div>
+</main>
+
+<div class="progress-container" id="progress-container" aria-live="polite"></div>
+<div class="toast-container" id="toast-container" aria-live="assertive"></div>
+
+<div class="modal-overlay" id="delete-modal" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+<div class="modal">
+<h3 id="delete-modal-title">Eliminar archivo</h3>
+<p>¿Seguro que quieres eliminar <strong id="delete-filename"></strong>? Esta acción no se puede deshacer.</p>
+<div class="modal-actions">
+<button type="button" class="btn btn-secondary" id="cancel-delete-btn">Cancelar</button>
+<button type="button" class="btn btn-danger" id="confirm-delete-btn">Eliminar</button>
+</div>
+</div>
+</div>
+
+<script>
+(function () {
+'use strict';
+
+const $ = id => document.getElementById(id);
+
+// ==================== UTILIDADES ====================
+function formatSize(bytes) {
+if (bytes < 1024) return bytes + ' B';
+const units = ['KB', 'MB', 'GB', 'TB'];
+let i = -1;
+do { bytes /= 1024; i++; } while (bytes >= 1024 && i < units.length - 1);
+return bytes.toFixed(1) + ' ' + units[i];
+}
+
+const ICONS = {
+pdf: '📄', doc: '📝', docx: '📝', txt: '📝', md: '📝', odt: '📝',
+jpg: '🖼', jpeg: '🖼', png: '🖼', gif: '🖼', webp: '🖼', svg: '🖼',
+zip: '📦', rar: '📦', '7z': '📦', tar: '📦', gz: '📦',
+mp3: '🎵', wav: '🎵', ogg: '🎵', flac: '🎵',
+mp4: '🎬', webm: '🎬', mov: '🎬', mkv: '🎬',
+xls: '📊', xlsx: '📊', csv: '📊',
+js: '📜', ts: '📜', html: '🌐', css: '🎨', json: '📋',
+py: '🐍', rs: '🦀', go: '🐹', java: '☕'
+};
+function fileIcon(name) {
+const i = name.lastIndexOf('.');
+if (i < 0) return '📄';
+return ICONS[name.slice(i + 1).toLowerCase()] || '📄';
+}
+
+function showToast(message, type, duration) {
+type = type || 'info';
+duration = duration === undefined ? 4000 : duration;
+const toast = document.createElement('div');
+toast.className = 'toast ' + type;
+toast.setAttribute('role', 'alert');
+const text = document.createElement('span');
+text.textContent = message;
+const close = document.createElement('button');
+close.type = 'button';
+close.className = 'toast-close';
+close.setAttribute('aria-label', 'Cerrar');
+close.textContent = '✕';
+close.addEventListener('click', () => toast.remove());
+toast.append(text, close);
+$('toast-container').appendChild(toast);
+if (duration > 0) setTimeout(() => toast.remove(), duration);
+}
+
+function createProgress(name) {
+const item = document.createElement('div');
+item.className = 'progress-item';
+const header = document.createElement('div');
+header.className = 'progress-header';
+const nameEl = document.createElement('span');
+nameEl.className = 'progress-name';
+nameEl.textContent = name;
+const pctEl = document.createElement('span');
+pctEl.textContent = '0%';
+header.append(nameEl, pctEl);
+const bar = document.createElement('div');
+bar.className = 'progress-bar';
+const fill = document.createElement('div');
+fill.className = 'progress-fill';
+bar.appendChild(fill);
+const status = document.createElement('div');
+status.className = 'progress-status';
+status.textContent = 'En cola...';
+item.append(header, bar, status);
+$('progress-container').appendChild(item);
+return {
+update(loaded, total) {
+const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+fill.style.width = pct + '%';
+pctEl.textContent = pct + '%';
+status.textContent = formatSize(loaded) + ' / ' + formatSize(total);
+},
+done(ok, msg) {
+fill.style.width = '100%';
+fill.classList.add(ok ? 'ok' : 'fail');
+pctEl.textContent = ok ? '✓' : '✗';
+status.textContent = msg;
+setTimeout(() => item.remove(), ok ? 2000 : 6000);
+}
+};
+}
+
+// ==================== ESTADO ====================
+let allEntries = [];
+let filterText = '';
+let sortKey = 'name';
+let sortDir = 1;
+let deleteTarget = null;
+let modalOpener = null;
+let leaving = false;
+
+// ==================== API ====================
+function goToLogin() {
+if (leaving) return;
+leaving = true;
+window.location.replace('/');
+}
+
+async function api(path, options) {
+options = options || {};
+const res = await fetch(path, {
+...options,
+headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+credentials: 'include'
+});
+if (res.status === 401) { goToLogin(); return null; }
+if (res.status === 403) { showToast('Acceso denegado (origen o host inválido)', 'error'); return null; }
+return res;
+}
+
+async function loadEntries() {
+try {
+const res = await api('/api/list');
+if (!res) return;
+const data = await res.json();
+if (!res.ok) { showToast(data.error || 'Error cargando archivos', 'error'); return; }
+allEntries = data.entries || [];
+renderTable();
+} catch (e) {
+showToast('Error de conexión: ' + e.message, 'error');
+}
+}
+
+// ==================== TABLA ====================
+function visibleEntries() {
+const q = filterText.toLowerCase().trim();
+const list = allEntries.filter(e => e.name.toLowerCase().includes(q));
+list.sort((a, b) => {
+if (sortKey === 'size') return (a.size - b.size) * sortDir;
+return a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }) * sortDir;
+});
+return list;
+}
+
+function emptyRow(icon, text) {
+const tr = document.createElement('tr');
+tr.className = 'empty-state';
+const td = document.createElement('td');
+td.colSpan = 3;
+const i = document.createElement('div');
+i.className = 'empty-icon';
+i.textContent = icon;
+td.append(i, text);
+tr.appendChild(td);
+return tr;
+}
+
+function actionButton(label, glyph, action, name, extraClass) {
+const b = document.createElement('button');
+b.type = 'button';
+b.className = 'btn-icon-only' + (extraClass ? ' ' + extraClass : '');
+b.title = label;
+b.setAttribute('aria-label', label + ' ' + name);
+b.dataset.action = action;
+b.dataset.name = name; // se guarda como dato, nunca se interpreta como código
+b.textContent = glyph;
+return b;
+}
+
+function renderTable() {
+const tbody = $('files-body');
+tbody.textContent = '';
+const list = visibleEntries();
+
+$('count').textContent = allEntries.length
+? (list.length === allEntries.length ? allEntries.length + ' archivo(s)' : list.length + ' de ' + allEntries.length)
+: '';
+
+if (allEntries.length === 0) { tbody.appendChild(emptyRow('📂', 'La bóveda está vacía')); return; }
+if (list.length === 0) { tbody.appendChild(emptyRow('🔎', 'Ningún archivo coincide con la búsqueda')); return; }
+
+for (const e of list) {
+const tr = document.createElement('tr');
+
+const tdName = document.createElement('td');
+const wrap = document.createElement('div');
+wrap.className = 'file-name';
+const icon = document.createElement('span');
+icon.className = 'file-icon';
+icon.setAttribute('aria-hidden', 'true');
+icon.textContent = fileIcon(e.name);
+const nm = document.createElement('span');
+nm.className = 'name';
+nm.title = e.name;
+nm.textContent = e.name;
+wrap.append(icon, nm);
+tdName.appendChild(wrap);
+
+const tdSize = document.createElement('td');
+tdSize.className = 'col-size';
+tdSize.textContent = formatSize(e.size);
+
+const tdAct = document.createElement('td');
+tdAct.className = 'col-actions';
+const actions = document.createElement('div');
+actions.className = 'file-actions';
+actions.append(
+actionButton('Descargar', '⬇', 'download', e.name),
+actionButton('Eliminar', '🗑', 'delete', e.name, 'danger')
+);
+tdAct.appendChild(actions);
+
+tr.append(tdName, tdSize, tdAct);
+tbody.appendChild(tr);
+}
+}
+
+function updateSortUI() {
+for (const key of ['name', 'size']) {
+const th = $('th-' + key);
+const ind = th.querySelector('.sort-ind');
+if (key === sortKey) {
+th.setAttribute('aria-sort', sortDir === 1 ? 'ascending' : 'descending');
+ind.textContent = sortDir === 1 ? '▲' : '▼';
+} else {
+th.setAttribute('aria-sort', 'none');
+ind.textContent = '';
+}
+}
+}
+
+document.querySelectorAll('.sort-btn').forEach(btn => {
+btn.addEventListener('click', () => {
+const key = btn.dataset.sort;
+if (sortKey === key) sortDir = -sortDir; else { sortKey = key; sortDir = 1; }
+updateSortUI();
+renderTable();
+});
+});
+
+$('search-input').addEventListener('input', e => { filterText = e.target.value; renderTable(); });
+
+// Acciones de fila (delegación de eventos: no hay manejadores en línea)
+$('files-body').addEventListener('click', ev => {
+const btn = ev.target.closest('button[data-action]');
+if (!btn) return;
+const name = btn.dataset.name;
+if (btn.dataset.action === 'download') downloadFile(name);
+else if (btn.dataset.action === 'delete') openDeleteModal(name, btn);
+});
+
+// ==================== DESCARGA ====================
+// Descarga nativa del navegador: se transmite a disco sin cargar el archivo en memoria.
+function downloadFile(name) {
+const a = document.createElement('a');
+a.href = '/api/download/' + encodeURIComponent(name);
+a.download = name.split('/').pop();
+document.body.appendChild(a);
+a.click();
+a.remove();
+showToast('Descargando: ' + name, 'info', 2500);
+}
+
+// ==================== BORRADO ====================
+function openDeleteModal(name, opener) {
+deleteTarget = name;
+modalOpener = opener || null;
+$('delete-filename').textContent = name;
+$('delete-modal').classList.add('visible');
+$('cancel-delete-btn').focus();
+}
+
+function closeDeleteModal() {
+deleteTarget = null;
+$('delete-modal').classList.remove('visible');
+if (modalOpener && document.contains(modalOpener)) modalOpener.focus();
+modalOpener = null;
+}
+
+async function confirmDelete() {
+if (!deleteTarget) return;
+const name = deleteTarget;
+closeDeleteModal();
+try {
+const res = await api('/api/delete', { method: 'DELETE', body: JSON.stringify({ name }) });
+if (!res) return;
+const data = await res.json();
+if (!res.ok) throw new Error(data.error || 'Error eliminando');
+allEntries = data.entries || [];
+renderTable();
+showToast('Eliminado: ' + name, 'success');
+} catch (e) {
+showToast('Error eliminando: ' + e.message, 'error');
+}
+}
+
+$('cancel-delete-btn').addEventListener('click', closeDeleteModal);
+$('confirm-delete-btn').addEventListener('click', confirmDelete);
+$('delete-modal').addEventListener('click', ev => { if (ev.target === $('delete-modal')) closeDeleteModal(); });
+
+// ==================== SUBIDA ====================
+const uploadArea = $('upload-area');
+const fileInput = $('file-input');
+const dirInput = $('dir-input');
+
+function uploadOne(entry, prog) {
+return new Promise((resolve, reject) => {
+const fd = new FormData();
+fd.append('file', entry.file, entry.path);
+const xhr = new XMLHttpRequest();
+xhr.open('POST', '/api/upload');
+xhr.withCredentials = true;
+xhr.upload.addEventListener('progress', ev => { if (ev.lengthComputable) prog.update(ev.loaded, ev.total); });
+xhr.addEventListener('load', () => {
+let data = null;
+try { data = JSON.parse(xhr.responseText); } catch (_) { /* sin JSON */ }
+if (xhr.status === 401) { goToLogin(); reject(new Error('Sesión caducada')); return; }
+if (xhr.status >= 200 && xhr.status < 300 && data && data.success) resolve(data);
+else reject(new Error((data && data.error) || ('HTTP ' + xhr.status)));
+});
+xhr.addEventListener('error', () => reject(new Error('Error de red')));
+xhr.send(fd);
+});
+}
+
+let uploading = false;
+async function uploadFiles(entries) {
+if (entries.length === 0) { showToast('No hay archivos que subir', 'warning'); return; }
+if (uploading) { showToast('Espera a que termine la subida actual', 'warning'); return; }
+uploading = true;
+let ok = 0, failed = 0;
+const progs = entries.map(en => createProgress(en.path));
+try {
+for (let i = 0; i < entries.length; i++) {
+const en = entries[i];
+const prog = progs[i];
+try {
+const data = await uploadOne(en, prog);
+allEntries = data.entries || [];
+renderTable();
+if (!allEntries.some(e => e.name === en.path)) {
+prog.done(true, 'Subido (el navegador no conservó la ruta de carpeta)');
+showToast('Aviso: el navegador no conservó la ruta de "' + en.path + '"', 'warning', 6000);
+} else {
+prog.done(true, 'Completado');
+}
+ok++;
+} catch (e) {
+prog.done(false, e.message);
+failed++;
+}
+}
+} finally {
+uploading = false;
+}
+if (failed === 0) showToast(ok + ' archivo(s) subido(s) y cifrado(s)', 'success');
+else showToast(ok + ' subido(s), ' + failed + ' con error', 'error', 6000);
+}
+
+function entriesFromFileList(fileList) {
+return Array.from(fileList).map(f => ({ file: f, path: f.webkitRelativePath || f.name }));
+}
+
+// Recorrido asíncrono de carpetas arrastradas
+function fileFromEntry(entry) {
+return new Promise((resolve, reject) => entry.file(resolve, reject));
+}
+async function readAllEntries(reader) {
+const all = [];
+for (;;) {
+const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+if (!batch.length) break;
+all.push(...batch);
+}
+return all;
+}
+async function traverseEntry(entry, parentPath, out) {
+const fullPath = parentPath ? parentPath + '/' + entry.name : entry.name;
+if (entry.isFile) {
+out.push({ file: await fileFromEntry(entry), path: fullPath });
+} else if (entry.isDirectory) {
+const children = await readAllEntries(entry.createReader());
+for (const child of children) await traverseEntry(child, fullPath, out);
+}
+}
+
+async function collectAndUpload(roots) {
+const out = [];
+try {
+for (const r of roots) {
+if (r.plainFile) out.push({ file: r.plainFile, path: r.plainFile.name });
+else await traverseEntry(r, '', out);
+}
+} catch (e) {
+showToast('No se pudo leer la carpeta: ' + e.message, 'error');
+return;
+}
+await uploadFiles(out);
+}
+
+fileInput.addEventListener('change', () => {
+const entries = entriesFromFileList(fileInput.files);
+fileInput.value = '';
+uploadFiles(entries);
+});
+dirInput.addEventListener('change', () => {
+const entries = entriesFromFileList(dirInput.files);
+dirInput.value = '';
+uploadFiles(entries);
+});
+
+$('pick-files').addEventListener('click', ev => { ev.stopPropagation(); fileInput.click(); });
+$('pick-folder').addEventListener('click', ev => { ev.stopPropagation(); dirInput.click(); });
+uploadArea.addEventListener('click', () => fileInput.click());
+uploadArea.addEventListener('keydown', ev => {
+if (ev.target === uploadArea && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); fileInput.click(); }
+});
+
+['dragenter', 'dragover'].forEach(t => uploadArea.addEventListener(t, ev => {
+ev.preventDefault();
+uploadArea.classList.add('drag-over');
+}));
+uploadArea.addEventListener('dragleave', ev => {
+if (!uploadArea.contains(ev.relatedTarget)) uploadArea.classList.remove('drag-over');
+});
+uploadArea.addEventListener('drop', ev => {
+ev.preventDefault();
+uploadArea.classList.remove('drag-over');
+// IMPORTANTE: las entradas se leen aquí, de forma síncrona. Después del primer await
+// el navegador vacía dataTransfer.items.
+const roots = [];
+const items = ev.dataTransfer.items;
+if (items && items.length) {
+for (const it of items) {
+if (it.kind !== 'file') continue;
+const en = it.webkitGetAsEntry ? it.webkitGetAsEntry() : null;
+if (en) roots.push(en);
+else { const f = it.getAsFile(); if (f) roots.push({ plainFile: f }); }
+}
+} else {
+for (const f of ev.dataTransfer.files) roots.push({ plainFile: f });
+}
+collectAndUpload(roots);
+});
+
+// Evita que soltar un archivo fuera de la zona haga que el navegador lo abra
+['dragover', 'drop'].forEach(t => window.addEventListener(t, ev => {
+if (!uploadArea.contains(ev.target)) ev.preventDefault();
+}));
+
+// ==================== BLOQUEO ====================
+let autoLockSecs = 0;
+let remaining = null;
+let lastKeepAlive = 0;
+
+function renderCountdown() {
+const status = $('lock-status');
+const cd = $('lock-countdown');
+if (remaining === null || autoLockSecs <= 0) {
+cd.classList.add('hidden');
+status.classList.remove('warning');
+return;
+}
+const m = Math.floor(remaining / 60);
+const s = String(remaining % 60).padStart(2, '0');
+cd.textContent = '(se bloqueará en ' + m + ':' + s + ')';
+cd.classList.remove('hidden');
+status.classList.toggle('warning', remaining <= 30);
+}
+
+async function syncStatus() {
+try {
+const res = await api('/api/status');
+if (!res || !res.ok) return;
+const d = await res.json();
+autoLockSecs = d.auto_lock_secs || 0;
+remaining = (d.remaining_secs === null || d.remaining_secs === undefined) ? null : d.remaining_secs;
+renderCountdown();
+} catch (_) { /* un fallo puntual de red no debe interrumpir la interfaz */ }
+}
+
+// Cuenta atrás local cada segundo; se resincroniza con el servidor cada 5 s.
+// /api/status NO renueva la sesión, así que consultarlo no la mantiene abierta.
+setInterval(() => {
+if (remaining !== null && autoLockSecs > 0) {
+remaining = Math.max(0, remaining - 1);
+renderCountdown();
+if (remaining === 0) syncStatus();
+}
+}, 1000);
+setInterval(syncStatus, 5000);
+
+// La actividad real del usuario (clic o tecla) renueva la sesión: se pide la lista, que el
+// servidor cuenta como actividad. Se limita a una petición cada 15 s.
+async function keepAlive() {
+const now = Date.now();
+if (now - lastKeepAlive < 15000 || autoLockSecs <= 0) return;
+lastKeepAlive = now;
+const res = await api('/api/list');
+if (res && res.ok) syncStatus();
+}
+['pointerdown', 'keydown'].forEach(t => document.addEventListener(t, keepAlive, { passive: true }));
+
+async function lockVault() {
+try {
+const res = await api('/api/lock', { method: 'POST' });
+if (!res) return;
+leaving = true;
+window.location.replace('/');
+} catch (e) {
+showToast('Error bloqueando: ' + e.message, 'error');
+}
+}
+$('lock-btn').addEventListener('click', lockVault);
+
+// ==================== TECLADO ====================
+document.addEventListener('keydown', e => {
+if (e.key === 'Escape' && deleteTarget) closeDeleteModal();
+if (e.altKey && (e.key === 'l' || e.key === 'L')) { e.preventDefault(); lockVault(); }
+});
+
+// ==================== INICIO ====================
+updateSortUI();
+loadEntries();
+syncStatus();
+})();
+</script>
+</body>
+</html>
