@@ -21,17 +21,21 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 // ┌─────────────────────────────────────────────────────────────────────────────┐
-// │ Paleta de colores (estilo moderno, inspirado en Figma)                      │
+// │ Paleta de colores (estilo moderno, colorido y vivo, inspirado en Figma)     │
 // └─────────────────────────────────────────────────────────────────────────────┘
-const COLOR_PRIMARIO: egui::Color32 = egui::Color32::from_rgb(99, 102, 241); // índigo #6366f1
-const COLOR_PRIMARIO_HOVER: egui::Color32 = egui::Color32::from_rgb(79, 70, 229);
-const COLOR_TARJETA: egui::Color32 = egui::Color32::from_rgb(30, 41, 59); // slate-800 #1e293b
-const COLOR_TARJETA_BORDE: egui::Color32 = egui::Color32::from_rgb(51, 65, 85); // slate-700 #334155
-const COLOR_TEXTO: egui::Color32 = egui::Color32::from_rgb(248, 250, 252); // slate-50 #f8fafc
-const COLOR_TEXTO_SUAVE: egui::Color32 = egui::Color32::from_rgb(148, 163, 184); // slate-400 #94a3b8
+const COLOR_PRIMARIO: egui::Color32 = egui::Color32::from_rgb(79, 70, 229); // índigo-vívido #4f46e5
+const COLOR_PRIMARIO_HOVER: egui::Color32 = egui::Color32::from_rgb(67, 56, 202);
+const COLOR_PRIMARIO_SUAVE: egui::Color32 = egui::Color32::from_rgb(165, 180, 252);
+const COLOR_TARJETA: egui::Color32 = egui::Color32::from_rgb(241, 245, 249); // slate-50 muy claro #f1f5f9
+const COLOR_TARJETA_OSCURO: egui::Color32 = egui::Color32::from_rgb(226, 232, 240);
+const COLOR_TARJETA_BORDE: egui::Color32 = egui::Color32::from_rgb(203, 213, 225); // slate-300
+const COLOR_TEXTO: egui::Color32 = egui::Color32::from_rgb(15, 23, 42); // slate-900 #0f172a
+const COLOR_TEXTO_SUAVE: egui::Color32 = egui::Color32::from_rgb(94, 114, 138); // slate-500 #5e728a
+const COLOR_TEXTO_MENOR: egui::Color32 = egui::Color32::from_rgb(148, 163, 184); // slate-400
 const COLOR_EXITO: egui::Color32 = egui::Color32::from_rgb(34, 197, 94); // emerald-500 #22c55e
 const COLOR_ERROR: egui::Color32 = egui::Color32::from_rgb(239, 68, 68); // red-500 #ef4444
 const COLOR_ADVERTENCIA: egui::Color32 = egui::Color32::from_rgb(245, 158, 11); // amber-500 #f59e0b
+const COLOR_FONDO_APP: egui::Color32 = egui::Color32::from_rgb(236, 240, 245); // fondo general muy claro
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
@@ -239,44 +243,54 @@ impl BovedaApp {
 
     fn draw_start_screen(&mut self, ui: &mut egui::Ui) {
         ui.vertical_centered(|ui| {
-            ui.add_space(20.0);
+            ui.add_space(16.0);
+
+            // Badge decorativo superior
+            ui.label(
+                egui::RichText::new("🔒 BÓVEDA CIFRADA")
+                    .color(COLOR_PRIMARIO)
+                    .strong()
+                    .small(),
+            );
+            ui.add_space(4.0);
 
             egui::Frame::none()
                 .fill(COLOR_TARJETA)
                 .stroke(egui::Stroke::new(1.0_f32, COLOR_TARJETA_BORDE))
-                .rounding(16.0)
-                .inner_margin(32.0)
+                .rounding(20.0)
+                .inner_margin(36.0)
                 .outer_margin(24.0)
                 .shadow(egui::epaint::Shadow {
-                    offset: egui::Vec2::new(0.0, 20.0),
-                    blur: 40.0,
-                    spread: 2.0,
-                    color: egui::Color32::from_black_alpha(120),
+                    offset: egui::Vec2::new(0.0, 24.0),
+                    blur: 48.0,
+                    spread: 4.0,
+                    color: egui::Color32::from_black_alpha(60),
                 })
                 .show(ui, |ui| {
-                    ui.set_width(360.0);
+                    ui.set_width(400.0);
                     ui.vertical_centered(|ui| {
-                        ui.add_space(4.0);
-                        ui.heading(egui::RichText::new("🔐 Bóveda Cifrada").color(COLOR_PRIMARIO));
-                        ui.add_space(8.0);
-                        ui.label(
-                            egui::RichText::new(
-                                "Gestor de archivos cifrados con contraseña maestra",
-                            )
-                            .color(COLOR_TEXTO_SUAVE)
-                            .small(),
+                        ui.heading(
+                            egui::RichText::new("🔐 Bóveda Cifrada")
+                                .color(COLOR_PRIMARIO)
+                                .strong(),
                         );
-                        ui.add_space(28.0);
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new("Tus archivos, protegidos con contraseña maestra")
+                                .color(COLOR_TEXTO_SUAVE)
+                                .small(),
+                        );
+                        ui.add_space(26.0);
 
-                        // Botón crear bóveda
+                        // Botón crear bóveda (primario, más llamativo)
                         let btn_crear = egui::Button::new(
                             egui::RichText::new("✨ Crear bóveda nueva")
                                 .color(egui::Color32::WHITE)
                                 .strong(),
                         )
                         .fill(COLOR_PRIMARIO)
-                        .rounding(10.0)
-                        .min_size(egui::Vec2::new(140.0, 44.0));
+                        .rounding(12.0)
+                        .min_size(egui::Vec2::new(160.0, 48.0));
                         if ui.add(btn_crear).clicked() {
                             self.screen = Screen::Create;
                             self.password = Zeroizing::new(String::new());
@@ -285,25 +299,27 @@ impl BovedaApp {
                         }
                         ui.add_space(14.0);
 
-                        // Botón abrir bóveda
+                        // Botón abrir bóveda (secundario,Outline)
                         let btn_abrir = egui::Button::new(
                             egui::RichText::new("🔓 Abrir bóveda existente")
-                                .color(COLOR_TEXTO)
+                                .color(COLOR_PRIMARIO)
                                 .strong(),
                         )
-                        .fill(COLOR_TARJETA_BORDE)
-                        .rounding(10.0)
-                        .min_size(egui::Vec2::new(140.0, 44.0));
+                        .fill(egui::Color32::TRANSPARENT)
+                        .stroke(egui::Stroke::new(1.5_f32, COLOR_PRIMARIO))
+                        .rounding(12.0)
+                        .min_size(egui::Vec2::new(160.0, 48.0));
                         if ui.add(btn_abrir).clicked() {
                             self.screen = Screen::Unlock;
                             self.password = Zeroizing::new(String::new());
                             self.clear_status();
                         }
 
-                        ui.add_space(26.0);
+                        ui.add_space(30.0);
                         ui.separator();
-                        ui.add_space(26.0);
+                        ui.add_space(30.0);
 
+                        // Estado / avisos
                         if !self.status_message.is_empty() {
                             let color = if self.status_is_error {
                                 COLOR_ERROR
@@ -318,21 +334,23 @@ impl BovedaApp {
                             ui.colored_label(COLOR_ADVERTENCIA, err);
                         }
 
-                        ui.add_space(20.0);
+                        ui.add_space(22.0);
                         ui.label(
                             egui::RichText::new(format!(
-                                "Carpeta de datos: {}",
+                                "📁 Carpeta de datos: {}",
                                 self.vault_path
                                     .file_name()
                                     .unwrap_or_default()
                                     .to_string_lossy()
                             ))
-                            .color(COLOR_TEXTO_SUAVE)
+                            .color(COLOR_TEXTO_MENOR)
                             .small(),
                         );
                         ui.add_space(4.0);
                     });
                 });
+
+            ui.add_space(16.0);
         });
     }
 
@@ -357,20 +375,20 @@ impl BovedaApp {
             egui::Frame::none()
                 .fill(COLOR_TARJETA)
                 .stroke(egui::Stroke::new(1.0_f32, COLOR_TARJETA_BORDE))
-                .rounding(16.0)
-                .inner_margin(28.0)
+                .rounding(20.0)
+                .inner_margin(30.0)
                 .outer_margin(24.0)
                 .shadow(egui::epaint::Shadow {
                     offset: egui::Vec2::new(0.0, 16.0),
                     blur: 32.0,
-                    spread: 1.0,
-                    color: egui::Color32::from_black_alpha(110),
+                    spread: 2.0,
+                    color: egui::Color32::from_black_alpha(50),
                 })
                 .show(ui, |ui| {
-                    ui.set_width(380.0);
+                    ui.set_width(400.0);
                     ui.vertical_centered(|ui| {
-                        ui.heading(egui::RichText::new(title).color(COLOR_PRIMARIO));
-                        ui.add_space(8.0);
+                        ui.heading(egui::RichText::new(title).color(COLOR_PRIMARIO).strong());
+                        ui.add_space(6.0);
                         ui.label(egui::RichText::new(hint).color(COLOR_TEXTO_SUAVE).small());
                         ui.add_space(20.0);
 
@@ -379,7 +397,8 @@ impl BovedaApp {
                             ui.label(
                                 egui::RichText::new("Contraseña:")
                                     .strong()
-                                    .color(COLOR_TEXTO),
+                                    .color(COLOR_TEXTO)
+                                    .small(),
                             );
                             let mut text = String::new();
                             text.push_str(&self.password);
@@ -393,8 +412,11 @@ impl BovedaApp {
                                     .hint_text("••••••••")
                                     .text_color(COLOR_TEXTO)
                             };
-                            let _response = ui.add(text_edit);
+                            let response = ui.add(text_edit);
                             self.password = Zeroizing::new(text);
+                            if response.lost_focus() {
+                                // Mantener el foco para seguir escribiendo cómodo
+                            }
                         });
                         ui.add_space(12.0);
 
@@ -403,7 +425,8 @@ impl BovedaApp {
                                 ui.label(
                                     egui::RichText::new("Confirmar:")
                                         .strong()
-                                        .color(COLOR_TEXTO),
+                                        .color(COLOR_TEXTO)
+                                        .small(),
                                 );
                                 let mut text = String::new();
                                 text.push_str(&self.password_confirm);
@@ -431,8 +454,8 @@ impl BovedaApp {
                                 .strong(),
                         )
                         .fill(COLOR_PRIMARIO)
-                        .rounding(10.0)
-                        .min_size(egui::Vec2::new(110.0, 40.0));
+                        .rounding(12.0)
+                        .min_size(egui::Vec2::new(120.0, 44.0));
                         if ui.add(btn_aceptar).clicked()
                             || ui.input(|i| i.key_pressed(egui::Key::Enter))
                         {
@@ -449,13 +472,14 @@ impl BovedaApp {
                             ui.colored_label(color, &self.status_message);
                         }
 
-                        ui.add_space(20.0);
+                        ui.add_space(22.0);
                         let btn_volver = egui::Button::new(
-                            egui::RichText::new("← Volver").color(COLOR_TEXTO_SUAVE),
+                            egui::RichText::new("← Volver").color(COLOR_TEXTO_MENOR),
                         )
-                        .rounding(10.0)
-                        .fill(COLOR_TARJETA_BORDE)
-                        .min_size(egui::Vec2::new(110.0, 40.0));
+                        .rounding(12.0)
+                        .fill(COLOR_TARJETA_OSCURO)
+                        .stroke(egui::Stroke::new(1.0_f32, COLOR_TARJETA_BORDE))
+                        .min_size(egui::Vec2::new(120.0, 44.0));
                         if ui.add(btn_volver).clicked() {
                             self.screen = Screen::Start;
                             self.password = Zeroizing::new(String::new());
@@ -559,12 +583,18 @@ impl BovedaApp {
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
     fn draw_main_screen(&mut self, ui: &mut egui::Ui) {
-        // Header con fondo de acento
+        // Header con fondo de color primario y efecto de tarjeta
         egui::Frame::none()
             .fill(COLOR_PRIMARIO)
-            .rounding(12.0)
-            .inner_margin(14.0)
-            .outer_margin(8.0)
+            .rounding(14.0)
+            .inner_margin(16.0)
+            .outer_margin(10.0)
+            .shadow(egui::epaint::Shadow {
+                offset: egui::Vec2::new(0.0, 8.0),
+                blur: 16.0,
+                spread: 0.0,
+                color: egui::Color32::from_black_alpha(40),
+            })
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let btn_bloquear = egui::Button::new(
@@ -572,9 +602,9 @@ impl BovedaApp {
                             .color(egui::Color32::WHITE)
                             .strong(),
                     )
-                    .rounding(8.0)
+                    .rounding(10.0)
                     .fill(COLOR_PRIMARIO_HOVER)
-                    .min_size(egui::Vec2::new(100.0, 36.0));
+                    .min_size(egui::Vec2::new(100.0, 38.0));
                     if ui.add(btn_bloquear).clicked() {
                         self.vault_key = None;
                         self.screen = Screen::Start;
@@ -603,7 +633,7 @@ impl BovedaApp {
                             let color = if restante <= 60 {
                                 COLOR_ADVERTENCIA
                             } else {
-                                egui::Color32::from_rgb(220, 230, 240)
+                                COLOR_PRIMARIO_SUAVE
                             };
                             ui.label(
                                 egui::RichText::new(format!(
@@ -630,9 +660,9 @@ impl BovedaApp {
                 });
             });
 
-        ui.add_space(12.0);
+        ui.add_space(14.0);
         ui.separator();
-        ui.add_space(12.0);
+        ui.add_space(14.0);
 
         // Barra de herramientas
         ui.horizontal(|ui| {
@@ -643,8 +673,8 @@ impl BovedaApp {
                         .strong(),
                 )
                 .fill(color)
-                .rounding(8.0)
-                .min_size(egui::Vec2::new(110.0, 36.0));
+                .rounding(10.0)
+                .min_size(egui::Vec2::new(120.0, 40.0));
                 ui.add(btn).clicked()
             };
 
@@ -692,9 +722,9 @@ impl BovedaApp {
             }
         });
 
-        ui.add_space(12.0);
+        ui.add_space(14.0);
         ui.separator();
-        ui.add_space(12.0);
+        ui.add_space(14.0);
 
         // Tabla de archivos
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -737,13 +767,13 @@ impl BovedaApp {
                         .small(),
                     );
                 });
-                ui.add_space(10.0);
+                ui.add_space(12.0);
 
                 egui::Frame::none()
                     .fill(COLOR_TARJETA)
                     .stroke(egui::Stroke::new(1.0_f32, COLOR_TARJETA_BORDE))
-                    .rounding(10.0)
-                    .inner_margin(10.0)
+                    .rounding(12.0)
+                    .inner_margin(12.0)
                     .show(ui, |ui| {
                         egui::Grid::new("file_grid").striped(true).show(ui, |ui| {
                             ui.strong(
@@ -1055,16 +1085,24 @@ impl BovedaApp {
 
     fn draw_downloads_screen(&mut self, ui: &mut egui::Ui) {
         ui.vertical(|ui| {
-            // Header con Frame
+            // Header de la carpeta de descargas
             egui::Frame::none()
                 .fill(COLOR_TARJETA)
                 .stroke(egui::Stroke::new(1.0_f32, COLOR_TARJETA_BORDE))
-                .rounding(12.0)
-                .inner_margin(18.0)
-                .outer_margin(8.0)
+                .rounding(14.0)
+                .inner_margin(20.0)
+                .outer_margin(10.0)
+                .shadow(egui::epaint::Shadow {
+                    offset: egui::Vec2::new(0.0, 8.0),
+                    blur: 16.0,
+                    spread: 0.0,
+                    color: egui::Color32::from_black_alpha(30),
+                })
                 .show(ui, |ui| {
                     ui.heading(
-                        egui::RichText::new("📥 Descargas de la bóveda").color(COLOR_PRIMARIO),
+                        egui::RichText::new("📥 Descargas de la bóveda")
+                            .color(COLOR_PRIMARIO)
+                            .strong(),
                     );
                     ui.add_space(6.0);
                     ui.label(
@@ -1072,7 +1110,7 @@ impl BovedaApp {
                             .color(COLOR_TEXTO_SUAVE)
                             .small(),
                     );
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
 
                     ui.horizontal(|ui| {
                         let style_btn = |ui: &mut egui::Ui, texto: &str, color: egui::Color32| {
@@ -1080,8 +1118,8 @@ impl BovedaApp {
                                 egui::RichText::new(texto).color(egui::Color32::WHITE).strong(),
                             )
                             .fill(color)
-                            .rounding(8.0)
-                            .min_size(egui::Vec2::new(100.0, 34.0));
+                            .rounding(10.0)
+                            .min_size(egui::Vec2::new(100.0, 36.0));
                             ui.add(btn).clicked()
                         };
 
@@ -1105,9 +1143,9 @@ impl BovedaApp {
                     });
                 });
 
-            ui.add_space(12.0);
+            ui.add_space(14.0);
             ui.separator();
-            ui.add_space(12.0);
+            ui.add_space(14.0);
 
             if self.loading {
                 if let Some((frac, msg)) = &self.progress {
@@ -1127,8 +1165,8 @@ impl BovedaApp {
                     egui::Frame::none()
                         .fill(COLOR_TARJETA)
                         .stroke(egui::Stroke::new(1.0_f32, COLOR_TARJETA_BORDE))
-                        .rounding(10.0)
-                        .inner_margin(10.0)
+                        .rounding(12.0)
+                        .inner_margin(12.0)
                         .show(ui, |ui| {
                             egui::Grid::new("download_grid")
                                 .striped(true)
@@ -1190,8 +1228,8 @@ impl BovedaApp {
                                                 let btn = egui::Button::new(
                                                     egui::RichText::new(texto).color(COLOR_TEXTO),
                                                 )
-                                                .rounding(6.0)
-                                                .min_size(egui::Vec2::new(60.0, 28.0));
+                                                .rounding(8.0)
+                                                .min_size(egui::Vec2::new(64.0, 30.0));
                                                 ui.add(btn).clicked()
                                             };
 
@@ -1216,12 +1254,12 @@ impl BovedaApp {
             });
 
             if let Some(name) = &self.selected_download {
-                ui.add_space(10.0);
+                ui.add_space(12.0);
                 ui.label(format!("Seleccionado: {name}"));
             }
 
             if !self.status_message.is_empty() {
-                ui.add_space(10.0);
+                ui.add_space(12.0);
                 let color = if self.status_is_error {
                     COLOR_ERROR
                 } else {
@@ -1239,20 +1277,24 @@ impl BovedaApp {
             egui::Frame::none()
                 .fill(COLOR_TARJETA)
                 .stroke(egui::Stroke::new(1.0_f32, COLOR_TARJETA_BORDE))
-                .rounding(16.0)
-                .inner_margin(28.0)
+                .rounding(20.0)
+                .inner_margin(30.0)
                 .outer_margin(24.0)
                 .shadow(egui::epaint::Shadow {
                     offset: egui::Vec2::new(0.0, 16.0),
                     blur: 32.0,
-                    spread: 1.0,
-                    color: egui::Color32::from_black_alpha(110),
+                    spread: 2.0,
+                    color: egui::Color32::from_black_alpha(50),
                 })
                 .show(ui, |ui| {
-                    ui.set_width(380.0);
+                    ui.set_width(400.0);
                     ui.vertical_centered(|ui| {
-                        ui.heading(egui::RichText::new("Cambiar contraseña").color(COLOR_PRIMARIO));
-                        ui.add_space(8.0);
+                        ui.heading(
+                            egui::RichText::new("Cambiar contraseña")
+                                .color(COLOR_PRIMARIO)
+                                .strong(),
+                        );
+                        ui.add_space(6.0);
                         ui.label(
                             egui::RichText::new("Escribe la contraseña actual y la nueva.")
                                 .color(COLOR_TEXTO_SUAVE)
@@ -1261,7 +1303,12 @@ impl BovedaApp {
                         ui.add_space(20.0);
 
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Actual:").strong().color(COLOR_TEXTO));
+                            ui.label(
+                                egui::RichText::new("Actual:")
+                                    .strong()
+                                    .color(COLOR_TEXTO)
+                                    .small(),
+                            );
                             let mut text = String::new();
                             text.push_str(&self.change_old_password);
                             let _response = ui.add(
@@ -1274,7 +1321,12 @@ impl BovedaApp {
                         });
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Nueva:").strong().color(COLOR_TEXTO));
+                            ui.label(
+                                egui::RichText::new("Nueva:")
+                                    .strong()
+                                    .color(COLOR_TEXTO)
+                                    .small(),
+                            );
                             let mut text = String::new();
                             text.push_str(&self.change_new_password);
                             let _response = ui.add(
@@ -1290,7 +1342,8 @@ impl BovedaApp {
                             ui.label(
                                 egui::RichText::new("Confirmar:")
                                     .strong()
-                                    .color(COLOR_TEXTO),
+                                    .color(COLOR_TEXTO)
+                                    .small(),
                             );
                             let mut text = String::new();
                             text.push_str(&self.change_new_confirm);
@@ -1303,7 +1356,7 @@ impl BovedaApp {
                             self.change_new_confirm = Zeroizing::new(text);
                         });
 
-                        ui.add_space(20.0);
+                        ui.add_space(22.0);
 
                         let btn_cambiar = egui::Button::new(
                             egui::RichText::new("Cambiar")
@@ -1311,8 +1364,8 @@ impl BovedaApp {
                                 .strong(),
                         )
                         .fill(COLOR_PRIMARIO)
-                        .rounding(10.0)
-                        .min_size(egui::Vec2::new(110.0, 40.0));
+                        .rounding(12.0)
+                        .min_size(egui::Vec2::new(120.0, 44.0));
                         if ui.add(btn_cambiar).clicked()
                             || ui.input(|i| i.key_pressed(egui::Key::Enter))
                         {
@@ -1329,13 +1382,14 @@ impl BovedaApp {
                             ui.colored_label(color, &self.status_message);
                         }
 
-                        ui.add_space(20.0);
+                        ui.add_space(22.0);
                         let btn_volver = egui::Button::new(
-                            egui::RichText::new("← Volver").color(COLOR_TEXTO_SUAVE),
+                            egui::RichText::new("← Volver").color(COLOR_TEXTO_MENOR),
                         )
-                        .rounding(10.0)
-                        .fill(COLOR_TARJETA_BORDE)
-                        .min_size(egui::Vec2::new(110.0, 40.0));
+                        .rounding(12.0)
+                        .fill(COLOR_TARJETA_OSCURO)
+                        .stroke(egui::Stroke::new(1.0_f32, COLOR_TARJETA_BORDE))
+                        .min_size(egui::Vec2::new(120.0, 44.0));
                         if ui.add(btn_volver).clicked() {
                             self.screen = Screen::Main;
                             self.change_old_password = Zeroizing::new(String::new());
@@ -1435,12 +1489,23 @@ impl eframe::App for BovedaApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_worker(ctx);
 
-        // Actividad de usuario para el auto-bloqueo (cualquier evento de entrada).
+        // Actividad de usuario para el auto-bloqueo.
+        // Solo cuentan pulsaciones de teclado y clics de ratón; el mero movimiento
+        // del cursor no reinicia el temporizador, si no la cuenta atrás de 10 min
+        // nunca avanzaría mientras el ratón esté sobre la ventana.
         // Si el auto-bloqueo ya disparó y bloqueó la bóveda, no se reinicia el
         // temporizador hasta que el usuario desbloquee explícitamente.
         if let Some(al) = &mut self.auto_lock {
             if !self.auto_lock_blocked {
-                let has_input = ctx.input(|i| !i.raw.events.is_empty() || i.pointer.any_pressed());
+                let has_input = ctx.input(|i| {
+                    i.raw
+                        .events
+                        .iter()
+                        .any(|e| !matches!(e, egui::Event::PointerMoved(_)))
+                        || i.pointer.button_pressed(egui::PointerButton::Primary)
+                        || i.pointer.button_pressed(egui::PointerButton::Secondary)
+                        || i.pointer.button_pressed(egui::PointerButton::Middle)
+                });
                 if has_input {
                     al.record_activity();
                 }
@@ -1487,33 +1552,36 @@ impl eframe::App for BovedaApp {
             }
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| match self.screen {
-            Screen::Start => self.draw_start_screen(ui),
-            Screen::Create => {
-                if self.draw_password_form(
-                    ui,
-                    "Crear bóveda nueva",
-                    "Elige una contraseña maestra segura.",
-                    true,
-                ) {
-                    self.submit_create();
-                }
-            }
-            Screen::Unlock => {
-                if self.draw_password_form(
-                    ui,
-                    "Desbloquear bóveda",
-                    "Escribe la contraseña maestra.",
-                    false,
-                ) {
-                    if let Err(e) = self.try_unlock_sync() {
-                        self.set_status(&format!("{e}"), true);
+        // Fondo general claro y colorido para toda la ventana.
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(COLOR_FONDO_APP))
+            .show(ctx, |ui| match self.screen {
+                Screen::Start => self.draw_start_screen(ui),
+                Screen::Create => {
+                    if self.draw_password_form(
+                        ui,
+                        "Crear bóveda nueva",
+                        "Elige una contraseña maestra segura.",
+                        true,
+                    ) {
+                        self.submit_create();
                     }
                 }
-            }
-            Screen::Main => self.draw_main_screen(ui),
-            Screen::Downloads => self.draw_downloads_screen(ui),
-            Screen::ChangePassword => self.draw_change_password_screen(ui),
-        });
+                Screen::Unlock => {
+                    if self.draw_password_form(
+                        ui,
+                        "Desbloquear bóveda",
+                        "Escribe la contraseña maestra.",
+                        false,
+                    ) {
+                        if let Err(e) = self.try_unlock_sync() {
+                            self.set_status(&format!("{e}"), true);
+                        }
+                    }
+                }
+                Screen::Main => self.draw_main_screen(ui),
+                Screen::Downloads => self.draw_downloads_screen(ui),
+                Screen::ChangePassword => self.draw_change_password_screen(ui),
+            });
     }
 }
