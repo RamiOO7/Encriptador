@@ -12,12 +12,22 @@ use crate::core::{
 use crate::paths::{downloads_boveda_dir, ensure_blocked_files_file, vault_dir_from};
 use anyhow::{bail, Result};
 use eframe::egui;
+use indicatif::HumanBytes;
 use rfd::FileDialog;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
+
+// Colores de la app (diseño moderno y legible)
+const COLOR_ACENTO: egui::Color32 = egui::Color32::from_rgb(70, 130, 180); // acero azul
+const COLOR_ACENTO_HOVER: egui::Color32 = egui::Color32::from_rgb(100, 160, 210);
+const COLOR_EXITO: egui::Color32 = egui::Color32::from_rgb(76, 175, 80);
+const COLOR_ERROR: egui::Color32 = egui::Color32::from_rgb(244, 67, 54);
+const COLOR_ADVERTENCIA: egui::Color32 = egui::Color32::from_rgb(251, 192, 45);
+const COLOR_TEXTO_SUAVE: egui::Color32 = egui::Color32::from_rgb(160, 160, 160);
+const COLOR_FONDO_TARJETA: egui::Color32 = egui::Color32::from_rgb(30, 30, 30);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
@@ -88,7 +98,7 @@ struct BovedaApp {
     status_is_error: bool,
     loading: bool,
     progress: Option<(f32, String)>,
-    selected_file: Option<String>,
+    selected_files: Vec<String>,
     new_file_path: Option<PathBuf>,
     extract_dir: Option<PathBuf>,
 
@@ -132,7 +142,7 @@ impl Default for BovedaApp {
             status_is_error: false,
             loading: false,
             progress: None,
-            selected_file: None,
+            selected_files: Vec::new(),
             new_file_path: None,
             extract_dir: None,
             failed_attempts: 0,
@@ -218,48 +228,95 @@ impl BovedaApp {
 
     fn draw_start_screen(&mut self, ui: &mut egui::Ui) {
         ui.vertical_centered(|ui| {
-            ui.add_space(40.0);
-            ui.heading("Bóveda Cifrada");
             ui.add_space(20.0);
-            ui.label("Gestor de archivos cifrados con contraseña maestra");
-            ui.add_space(40.0);
 
-            if ui.button("Crear bóveda nueva").clicked() {
-                self.screen = Screen::Create;
-                self.password = Zeroizing::new(String::new());
-                self.password_confirm = Zeroizing::new(String::new());
-                self.clear_status();
-            }
-            ui.add_space(10.0);
-            if ui.button("Abrir bóveda existente").clicked() {
-                self.screen = Screen::Unlock;
-                self.password = Zeroizing::new(String::new());
-                self.clear_status();
-            }
+            egui::Frame::none()
+                .fill(COLOR_FONDO_TARJETA)
+                .rounding(10.0)
+                .inner_margin(24.0)
+                .outer_margin(16.0)
+                .shadow(egui::epaint::Shadow {
+                    offset: egui::Vec2::new(2.0, 2.0),
+                    blur: 20.0,
+                    spread: 1.0,
+                    color: egui::Color32::from_black_alpha(80),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(340.0);
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(8.0);
+                        ui.heading(egui::RichText::new("🔐 Bóveda Cifrada").color(COLOR_ACENTO));
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "Gestor de archivos cifrados con contraseña maestra",
+                            )
+                            .color(COLOR_TEXTO_SUAVE)
+                            .small(),
+                        );
+                        ui.add_space(24.0);
 
-            if !self.status_message.is_empty() {
-                ui.add_space(10.0);
-                let color = if self.status_is_error {
-                    egui::Color32::from_rgb(255, 100, 100)
-                } else {
-                    egui::Color32::from_rgb(100, 255, 100)
-                };
-                ui.colored_label(color, &self.status_message);
-            }
+                        // Botones con ancho completo y color de acento
+                        let btn_create = egui::Button::new(
+                            egui::RichText::new("➕ Crear bóveda nueva")
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(COLOR_ACENTO)
+                        .rounding(6.0)
+                        .min_size(egui::Vec2::new(120.0, 36.0));
+                        if ui.add(btn_create).clicked() {
+                            self.screen = Screen::Create;
+                            self.password = Zeroizing::new(String::new());
+                            self.password_confirm = Zeroizing::new(String::new());
+                            self.clear_status();
+                        }
+                        ui.add_space(10.0);
+                        let btn_abrir = egui::Button::new(
+                            egui::RichText::new("📂 Abrir bóveda existente")
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(COLOR_ACENTO)
+                        .rounding(6.0)
+                        .min_size(egui::Vec2::new(120.0, 36.0));
+                        if ui.add(btn_abrir).clicked() {
+                            self.screen = Screen::Unlock;
+                            self.password = Zeroizing::new(String::new());
+                            self.clear_status();
+                        }
 
-            if let Some(err) = &self.blocked_files_error {
-                ui.add_space(10.0);
-                ui.colored_label(egui::Color32::from_rgb(255, 140, 100), err);
-            }
+                        ui.add_space(16.0);
+                        ui.separator();
+                        ui.add_space(16.0);
 
-            ui.add_space(20.0);
-            ui.label(format!(
-                "Carpeta de datos: {}",
-                self.vault_path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-            ));
+                        if !self.status_message.is_empty() {
+                            let color = if self.status_is_error {
+                                COLOR_ERROR
+                            } else {
+                                COLOR_EXITO
+                            };
+                            ui.colored_label(color, &self.status_message);
+                        }
+
+                        if let Some(err) = &self.blocked_files_error {
+                            ui.add_space(8.0);
+                            ui.colored_label(COLOR_ADVERTENCIA, err);
+                        }
+
+                        ui.add_space(20.0);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Carpeta de datos: {}",
+                                self.vault_path
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                            ))
+                            .color(COLOR_TEXTO_SUAVE)
+                            .small(),
+                        );
+                        ui.add_space(8.0);
+                    });
+                });
         });
     }
 
@@ -272,69 +329,102 @@ impl BovedaApp {
         on_submit: &mut dyn FnMut(&mut Self),
     ) {
         ui.vertical_centered(|ui| {
-            ui.add_space(20.0);
-            ui.heading(title);
-            ui.add_space(20.0);
+            ui.add_space(8.0);
 
-            ui.label(hint);
-            ui.add_space(10.0);
+            egui::Frame::none()
+                .fill(COLOR_FONDO_TARJETA)
+                .rounding(10.0)
+                .inner_margin(24.0)
+                .outer_margin(16.0)
+                .shadow(egui::epaint::Shadow {
+                    offset: egui::Vec2::new(2.0, 2.0),
+                    blur: 16.0,
+                    spread: 1.0,
+                    color: egui::Color32::from_black_alpha(80),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(360.0);
+                    ui.vertical_centered(|ui| {
+                        ui.heading(egui::RichText::new(title).color(COLOR_ACENTO));
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new(hint).color(COLOR_TEXTO_SUAVE).small());
+                        ui.add_space(16.0);
 
-            ui.horizontal(|ui| {
-                ui.label("Contraseña:");
-                let mut text = String::new();
-                text.push_str(&self.password);
-                let text_edit = if self.password_visible {
-                    egui::TextEdit::singleline(&mut text).hint_text("Escribe la contraseña maestra")
-                } else {
-                    egui::TextEdit::singleline(&mut text)
-                        .password(true)
-                        .hint_text("••••••••")
-                };
-                let _response = ui.add(text_edit);
-                self.password = Zeroizing::new(text);
-            });
+                        // Campo contraseña
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Contraseña:").strong());
+                            let mut text = String::new();
+                            text.push_str(&self.password);
+                            let text_edit = if self.password_visible {
+                                egui::TextEdit::singleline(&mut text)
+                                    .hint_text("Escribe la contraseña maestra")
+                            } else {
+                                egui::TextEdit::singleline(&mut text)
+                                    .password(true)
+                                    .hint_text("••••••••")
+                            };
+                            let _response = ui.add(text_edit);
+                            self.password = Zeroizing::new(text);
+                        });
+                        ui.add_space(10.0);
 
-            if confirm {
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    ui.label("Confirmar:");
-                    let mut text = String::new();
-                    text.push_str(&self.password_confirm);
-                    let text_edit = if self.password_visible {
-                        egui::TextEdit::singleline(&mut text).hint_text("Repite la contraseña")
-                    } else {
-                        egui::TextEdit::singleline(&mut text)
-                            .password(true)
-                            .hint_text("••••••••")
-                    };
-                    let _response = ui.add(text_edit);
-                    self.password_confirm = Zeroizing::new(text);
+                        if confirm {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("Confirmar:").strong());
+                                let mut text = String::new();
+                                text.push_str(&self.password_confirm);
+                                let text_edit = if self.password_visible {
+                                    egui::TextEdit::singleline(&mut text)
+                                        .hint_text("Repite la contraseña")
+                                } else {
+                                    egui::TextEdit::singleline(&mut text)
+                                        .password(true)
+                                        .hint_text("••••••••")
+                                };
+                                let _response = ui.add(text_edit);
+                                self.password_confirm = Zeroizing::new(text);
+                            });
+                            ui.add_space(10.0);
+                        }
+
+                        ui.add_space(4.0);
+
+                        let btn_aceptar = egui::Button::new(
+                            egui::RichText::new("Aceptar").color(egui::Color32::WHITE),
+                        )
+                        .fill(COLOR_ACENTO)
+                        .rounding(6.0)
+                        .min_size(egui::Vec2::new(100.0, 34.0));
+                        if ui.add(btn_aceptar).clicked()
+                            || ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        {
+                            on_submit(self);
+                        }
+
+                        if !self.status_message.is_empty() {
+                            ui.add_space(12.0);
+                            let color = if self.status_is_error {
+                                COLOR_ERROR
+                            } else {
+                                COLOR_EXITO
+                            };
+                            ui.colored_label(color, &self.status_message);
+                        }
+
+                        ui.add_space(16.0);
+                        let btn_volver = egui::Button::new(
+                            egui::RichText::new("← Volver").color(COLOR_TEXTO_SUAVE),
+                        )
+                        .rounding(6.0)
+                        .min_size(egui::Vec2::new(100.0, 34.0));
+                        if ui.add(btn_volver).clicked() {
+                            self.screen = Screen::Start;
+                            self.password = Zeroizing::new(String::new());
+                            self.password_confirm = Zeroizing::new(String::new());
+                            self.clear_status();
+                        }
+                    });
                 });
-            }
-
-            ui.add_space(20.0);
-
-            if ui.button("Aceptar").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                on_submit(self);
-            }
-
-            if !self.status_message.is_empty() {
-                ui.add_space(10.0);
-                let color = if self.status_is_error {
-                    egui::Color32::from_rgb(255, 100, 100)
-                } else {
-                    egui::Color32::from_rgb(100, 255, 100)
-                };
-                ui.colored_label(color, &self.status_message);
-            }
-
-            ui.add_space(20.0);
-            if ui.button("← Volver").clicked() {
-                self.screen = Screen::Start;
-                self.password = Zeroizing::new(String::new());
-                self.password_confirm = Zeroizing::new(String::new());
-                self.clear_status();
-            }
         });
     }
 
@@ -424,44 +514,63 @@ impl BovedaApp {
     }
 
     fn draw_main_screen(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if ui.button("🔒 Bloquear").clicked() {
-                self.vault_key = None;
-                self.screen = Screen::Start;
-                self.files.clear();
-                self.selected_file = None;
-                self.clear_status();
-            }
-            ui.label(format!(
-                "Bóveda: {}",
-                self.vault_path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-            ));
-            if let Some(al) = &self.auto_lock {
-                if al.is_enabled() && self.vault_key.is_some() && al.remaining_secs() > 0 {
-                    ui.label(format!("Bloqueo automático en {} s", al.remaining_secs()));
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.loading {
-                    if let Some((frac, msg)) = &self.progress {
-                        ui.add(egui::ProgressBar::new(*frac).text(msg.clone()));
-                    } else {
-                        ui.spinner();
+        // Header con fondo de acento
+        egui::Frame::none()
+            .fill(COLOR_ACENTO)
+            .rounding(6.0)
+            .inner_margin(10.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let btn_bloquear = egui::Button::new(
+                        egui::RichText::new("🔒 Bloquear").color(egui::Color32::WHITE),
+                    )
+                    .rounding(4.0)
+                    .fill(COLOR_ACENTO_HOVER);
+                    if ui.add(btn_bloquear).clicked() {
+                        self.vault_key = None;
+                        self.screen = Screen::Start;
+                        self.files.clear();
+                        self.selected_files.clear();
+                        self.clear_status();
                     }
-                }
-                if !self.status_message.is_empty() {
-                    let color = if self.status_is_error {
-                        egui::Color32::from_rgb(255, 100, 100)
-                    } else {
-                        egui::Color32::from_rgb(100, 255, 100)
-                    };
-                    ui.colored_label(color, &self.status_message);
-                }
+                    ui.add_space(12.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Bóveda: {}",
+                            self.vault_path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                        ))
+                        .color(egui::Color32::WHITE)
+                        .strong(),
+                    );
+                    if let Some(al) = &self.auto_lock {
+                        if al.is_enabled() && self.vault_key.is_some() && al.remaining_secs() > 0 {
+                            ui.add_space(16.0);
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "⏱️ Bloqueo automático en {} s",
+                                    al.remaining_secs()
+                                ))
+                                .color(egui::Color32::from_rgb(220, 230, 240)),
+                            );
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if self.loading {
+                            if let Some((frac, msg)) = &self.progress {
+                                ui.add(egui::ProgressBar::new(*frac).text(msg.clone()));
+                            } else {
+                                ui.spinner();
+                            }
+                        }
+                        if !self.status_message.is_empty() {
+                            ui.colored_label(COLOR_EXITO, &self.status_message);
+                        }
+                    });
+                });
             });
-        });
 
         ui.add_space(10.0);
         ui.separator();
@@ -469,42 +578,54 @@ impl BovedaApp {
 
         // Barra de herramientas
         ui.horizontal(|ui| {
-            if ui.button("➕ Añadir archivos").clicked() {
+            let style_btn = |ui: &mut egui::Ui, texto: &str, color: egui::Color32| {
+                let btn = egui::Button::new(egui::RichText::new(texto).color(egui::Color32::WHITE))
+                    .fill(color)
+                    .rounding(5.0)
+                    .min_size(egui::Vec2::new(100.0, 30.0));
+                ui.add(btn).clicked()
+            };
+
+            if style_btn(ui, "➕ Añadir archivos", COLOR_ACENTO) {
                 if let Some(path) = FileDialog::new().pick_file() {
                     self.new_file_path = Some(path);
                     self.do_add_file();
                 }
             }
-            if ui.button("📁 Añadir carpeta").clicked() {
+            if style_btn(ui, "📁 Añadir carpeta", COLOR_ACENTO) {
                 if let Some(path) = FileDialog::new().pick_folder() {
                     self.new_file_path = Some(path);
                     self.do_add_folder();
                 }
             }
-            if ui.button("⬇️ Extraer seleccionado").clicked() {
-                if let Some(name) = &self.selected_file {
-                    if let Some(dir) = FileDialog::new().pick_folder() {
-                        self.extract_dir = Some(dir);
-                        self.do_extract(name.clone());
+            if style_btn(ui, "⬇️ Extraer seleccionado(s)", COLOR_ACENTO) {
+                if self.selected_files.is_empty() {
+                    self.set_status("Selecciona uno o más archivos de la lista", true);
+                } else if let Some(dir) = FileDialog::new().pick_folder() {
+                    self.extract_dir = Some(dir);
+                    let names = self.selected_files.clone();
+                    for name in names {
+                        self.do_extract(name);
                     }
-                } else {
-                    self.set_status("Selecciona un archivo de la lista", true);
                 }
             }
-            if ui.button("🗑️ Eliminar seleccionado").clicked() {
-                if let Some(name) = &self.selected_file {
-                    self.do_remove(name.clone());
+            if style_btn(ui, "🗑️ Eliminar seleccionado(s)", COLOR_ERROR) {
+                if self.selected_files.is_empty() {
+                    self.set_status("Selecciona uno o más archivos de la lista", true);
                 } else {
-                    self.set_status("Selecciona un archivo de la lista", true);
+                    let names = self.selected_files.clone();
+                    for name in names {
+                        self.do_remove(name);
+                    }
                 }
             }
-            if ui.button("🔑 Cambiar contraseña").clicked() {
+            if style_btn(ui, "🔑 Cambiar contraseña", COLOR_ACENTO) {
                 self.do_change_password();
             }
-            if ui.button("🔄 Actualizar lista").clicked() {
+            if style_btn(ui, "🔄 Actualizar lista", COLOR_ACENTO) {
                 self.reload_files();
             }
-            if ui.button("📥 Descargas").clicked() {
+            if style_btn(ui, "📥 Descargas", COLOR_ACENTO) {
                 self.screen = Screen::Downloads;
                 self.reload_downloads();
             }
@@ -522,26 +643,58 @@ impl BovedaApp {
             if self.files.is_empty() {
                 ui.label("No hay archivos. Añade archivos con el botón de arriba.");
             } else {
-                egui::Grid::new("file_grid").striped(true).show(ui, |ui| {
-                    ui.strong("Nombre");
-                    ui.strong("Tamaño");
-                    ui.strong("Seleccionar");
-                    ui.end_row();
-
-                    for entry in &self.files {
-                        let selected = self.selected_file.as_ref() == Some(&entry.name);
-                        ui.label(&entry.name);
-                        ui.label(format!("{} bytes", entry.size));
-                        if ui.radio(selected, "").clicked() {
-                            if selected {
-                                self.selected_file = None;
-                            } else {
-                                self.selected_file = Some(entry.name.clone());
-                            }
-                        }
-                        ui.end_row();
+                // Barra de selección rápida
+                ui.horizontal(|ui| {
+                    if ui.button("☑ Seleccionar todo").clicked() {
+                        self.selected_files = self.files.iter().map(|e| e.name.clone()).collect();
                     }
+                    if ui.button("☐ Ninguno").clicked() {
+                        self.selected_files.clear();
+                    }
+                    ui.label(format!(
+                        "{} de {} seleccionado(s)",
+                        self.selected_files.len(),
+                        self.files.len()
+                    ));
                 });
+                ui.add_space(6.0);
+
+                egui::Frame::none()
+                    .fill(egui::Color32::from_gray(30))
+                    .rounding(4.0)
+                    .inner_margin(8.0)
+                    .show(ui, |ui| {
+                        egui::Grid::new("file_grid").striped(true).show(ui, |ui| {
+                            ui.strong("Nombre");
+                            ui.strong("Tamaño");
+                            ui.strong("Seleccionar");
+                            ui.end_row();
+
+                            for entry in &self.files {
+                                let mut is_selected = self.selected_files.contains(&entry.name);
+                                if is_selected {
+                                    ui.label(
+                                        egui::RichText::new(&entry.name)
+                                            .color(COLOR_ACENTO)
+                                            .strong(),
+                                    );
+                                } else {
+                                    ui.label(&entry.name);
+                                }
+                                ui.label(HumanBytes(entry.size).to_string());
+                                if ui.checkbox(&mut is_selected, "").changed() {
+                                    if is_selected {
+                                        if !self.selected_files.contains(&entry.name) {
+                                            self.selected_files.push(entry.name.clone());
+                                        }
+                                    } else {
+                                        self.selected_files.retain(|n| n != &entry.name);
+                                    }
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    });
             }
         });
     }
@@ -655,7 +808,7 @@ impl BovedaApp {
         let config = self.config.clone();
         let tx = self.worker.tx.clone();
         self.loading = true;
-        self.selected_file = None;
+        self.selected_files.clear();
 
         thread::spawn(move || {
             let result = (move || -> Result<Vec<Entry>> {
@@ -786,7 +939,7 @@ impl eframe::App for BovedaApp {
                 self.vault_key = None;
                 self.screen = Screen::Start;
                 self.files.clear();
-                self.selected_file = None;
+                self.selected_files.clear();
                 self.auto_lock_blocked = true;
                 self.set_status("Bóveda bloqueada por inactividad", false);
             }
@@ -859,32 +1012,51 @@ impl BovedaApp {
     /// de la carpeta propia, con filtrado contra path traversal.
     fn draw_downloads_screen(&mut self, ui: &mut egui::Ui) {
         ui.vertical(|ui| {
-            ui.heading("Descargas de la bóveda");
-            ui.add_space(6.0);
-            ui.label(
-                "Carpeta propia: Descargas_Boveda (junto al ejecutable). No usa Descargas de Windows.",
-            );
-            ui.add_space(6.0);
+            // Header con Frame
+            egui::Frame::none()
+                .fill(COLOR_FONDO_TARJETA)
+                .rounding(8.0)
+                .inner_margin(14.0)
+                .show(ui, |ui| {
+                    ui.heading(egui::RichText::new("📥 Descargas de la bóveda").color(COLOR_ACENTO));
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new("Carpeta propia: Descargas_Boveda (junto al ejecutable). No usa Descargas de Windows.")
+                            .color(COLOR_TEXTO_SUAVE)
+                            .small(),
+                    );
+                    ui.add_space(8.0);
 
-            ui.horizontal(|ui| {
-                if ui.button("🔄 Actualizar").clicked() {
-                    self.reload_downloads();
-                }
-                if ui.button("⬇️ Abrir seleccionado").clicked() {
-                    self.do_open_download();
-                }
-                if ui.button("📁 Mostrar en carpeta").clicked() {
-                    self.do_show_in_download();
-                }
-                if ui.button("🗑️ Eliminar descarga").clicked() {
-                    self.do_remove_download();
-                }
-                if ui.button("← Volver a la bóveda").clicked() {
-                    self.screen = Screen::Main;
-                    self.selected_download = None;
-                    self.clear_status();
-                }
-            });
+                    ui.horizontal(|ui| {
+                        let style_btn = |ui: &mut egui::Ui, texto: &str, color: egui::Color32| {
+                            let btn = egui::Button::new(
+                                egui::RichText::new(texto).color(egui::Color32::WHITE),
+                            )
+                            .fill(color)
+                            .rounding(5.0)
+                            .min_size(egui::Vec2::new(100.0, 30.0));
+                            ui.add(btn).clicked()
+                        };
+
+                        if style_btn(ui, "🔄 Actualizar", COLOR_ACENTO) {
+                            self.reload_downloads();
+                        }
+                        if style_btn(ui, "⬇️ Abrir seleccionado", COLOR_ACENTO) {
+                            self.do_open_download();
+                        }
+                        if style_btn(ui, "📁 Mostrar en carpeta", COLOR_ACENTO) {
+                            self.do_show_in_download();
+                        }
+                        if style_btn(ui, "🗑️ Eliminar descarga", COLOR_ERROR) {
+                            self.do_remove_download();
+                        }
+                        if style_btn(ui, "← Volver a la bóveda", COLOR_ACENTO) {
+                            self.screen = Screen::Main;
+                            self.selected_download = None;
+                            self.clear_status();
+                        }
+                    });
+                });
 
             ui.add_space(10.0);
             ui.separator();
@@ -902,51 +1074,64 @@ impl BovedaApp {
                 if self.downloads.is_empty() {
                     ui.label("No hay archivos en Descargas_Boveda.");
                 } else {
-                    egui::Grid::new("download_grid")
-                        .striped(true)
-                        .min_col_width(120.0)
+                    egui::Frame::none()
+                        .fill(COLOR_FONDO_TARJETA)
+                        .rounding(4.0)
+                        .inner_margin(8.0)
                         .show(ui, |ui| {
-                            ui.strong("Nombre");
-                            ui.strong("Tamaño");
-                            ui.strong("Ruta relativa");
-                            ui.strong("Seleccionar");
-                            ui.strong("Acciones");
-                            ui.end_row();
+                            egui::Grid::new("download_grid")
+                                .striped(true)
+                                .min_col_width(120.0)
+                                .show(ui, |ui| {
+                                    ui.strong("Nombre");
+                                    ui.strong("Tamaño");
+                                    ui.strong("Ruta relativa");
+                                    ui.strong("Seleccionar");
+                                    ui.strong("Acciones");
+                                    ui.end_row();
 
-                            // Clonamos los datos necesarios para no mantener self.downloads
-                            // tomado prestado mientras llamamos a métodos que toman &mut self.
-                            let rows: Vec<(String, u64, String)> = self.downloads
-                                .iter()
-                                .map(|dl| (dl.name.clone(), dl.size, dl.rel_path.clone()))
-                                .collect();
-                            for (name, size, rel_path) in &rows {
-                                let selected = self.selected_download.as_ref() == Some(name);
-                                ui.label(name);
-                                ui.label(format!("{} bytes", size));
-                                ui.label(rel_path);
-                                if ui.radio(selected, "").clicked() {
-                                    if selected {
-                                        self.selected_download = None;
-                                    } else {
-                                        self.selected_download = Some(name.clone());
-                                    }
-                                }
-                                ui.horizontal(|ui| {
-                                    if ui.button("Abrir").clicked() {
-                                        self.selected_download = Some(name.clone());
-                                        self.do_open_download();
-                                    }
-                                    if ui.button("Carpeta").clicked() {
-                                        self.selected_download = Some(name.clone());
-                                        self.do_show_in_download();
-                                    }
-                                    if ui.button("Eliminar").clicked() {
-                                        self.selected_download = Some(name.clone());
-                                        self.do_remove_download();
+                                    let rows: Vec<(String, u64, String)> = self.downloads
+                                        .iter()
+                                        .map(|dl| (dl.name.clone(), dl.size, dl.rel_path.clone()))
+                                        .collect();
+                                    for (name, size, rel_path) in &rows {
+                                        let mut selected =
+                                            self.selected_download.as_ref() == Some(name);
+                                        if selected {
+                                            ui.label(
+                                                egui::RichText::new(name)
+                                                    .color(COLOR_ACENTO)
+                                                    .strong(),
+                                            );
+                                        } else {
+                                            ui.label(name);
+                                        }
+                                        ui.label(HumanBytes(*size).to_string());
+                                        ui.label(rel_path);
+                                        if ui.checkbox(&mut selected, "").changed() {
+                                            if selected {
+                                                self.selected_download = Some(name.clone());
+                                            } else {
+                                                self.selected_download = None;
+                                            }
+                                        }
+                                        ui.horizontal(|ui| {
+                                            if ui.button("Abrir").clicked() {
+                                                self.selected_download = Some(name.clone());
+                                                self.do_open_download();
+                                            }
+                                            if ui.button("Carpeta").clicked() {
+                                                self.selected_download = Some(name.clone());
+                                                self.do_show_in_download();
+                                            }
+                                            if ui.button("Eliminar").clicked() {
+                                                self.selected_download = Some(name.clone());
+                                                self.do_remove_download();
+                                            }
+                                        });
+                                        ui.end_row();
                                     }
                                 });
-                                ui.end_row();
-                            }
                         });
                 }
             });
@@ -1021,75 +1206,106 @@ impl BovedaApp {
     /// Pantalla de cambio de contraseña maestra.
     fn draw_change_password_screen(&mut self, ui: &mut egui::Ui) {
         ui.vertical_centered(|ui| {
-            ui.add_space(20.0);
-            ui.heading("Cambiar contraseña");
-            ui.add_space(20.0);
+            ui.add_space(8.0);
 
-            ui.label("Escribe la contraseña actual y la nueva.");
-            ui.add_space(10.0);
+            egui::Frame::none()
+                .fill(COLOR_FONDO_TARJETA)
+                .rounding(10.0)
+                .inner_margin(24.0)
+                .outer_margin(16.0)
+                .shadow(egui::epaint::Shadow {
+                    offset: egui::Vec2::new(2.0, 2.0),
+                    blur: 16.0,
+                    spread: 1.0,
+                    color: egui::Color32::from_black_alpha(80),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(360.0);
+                    ui.vertical_centered(|ui| {
+                        ui.heading(egui::RichText::new("Cambiar contraseña").color(COLOR_ACENTO));
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new("Escribe la contraseña actual y la nueva.")
+                                .color(COLOR_TEXTO_SUAVE)
+                                .small(),
+                        );
+                        ui.add_space(16.0);
 
-            ui.horizontal(|ui| {
-                ui.label("Actual:");
-                let mut text = String::new();
-                text.push_str(&self.change_old_password);
-                let _response = ui.add(
-                    egui::TextEdit::singleline(&mut text)
-                        .password(true)
-                        .hint_text("••••••••"),
-                );
-                self.change_old_password = Zeroizing::new(text);
-            });
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Actual:").strong());
+                            let mut text = String::new();
+                            text.push_str(&self.change_old_password);
+                            let _response = ui.add(
+                                egui::TextEdit::singleline(&mut text)
+                                    .password(true)
+                                    .hint_text("••••••••"),
+                            );
+                            self.change_old_password = Zeroizing::new(text);
+                        });
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Nueva:").strong());
+                            let mut text = String::new();
+                            text.push_str(&self.change_new_password);
+                            let _response = ui.add(
+                                egui::TextEdit::singleline(&mut text)
+                                    .password(true)
+                                    .hint_text("••••••••"),
+                            );
+                            self.change_new_password = Zeroizing::new(text);
+                        });
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Confirmar:").strong());
+                            let mut text = String::new();
+                            text.push_str(&self.change_new_confirm);
+                            let _response = ui.add(
+                                egui::TextEdit::singleline(&mut text)
+                                    .password(true)
+                                    .hint_text("••••••••"),
+                            );
+                            self.change_new_confirm = Zeroizing::new(text);
+                        });
 
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.label("Nueva:");
-                let mut text = String::new();
-                text.push_str(&self.change_new_password);
-                let _response = ui.add(
-                    egui::TextEdit::singleline(&mut text)
-                        .password(true)
-                        .hint_text("••••••••"),
-                );
-                self.change_new_password = Zeroizing::new(text);
-            });
+                        ui.add_space(16.0);
 
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.label("Confirmar:");
-                let mut text = String::new();
-                text.push_str(&self.change_new_confirm);
-                let _response = ui.add(
-                    egui::TextEdit::singleline(&mut text)
-                        .password(true)
-                        .hint_text("••••••••"),
-                );
-                self.change_new_confirm = Zeroizing::new(text);
-            });
+                        let btn_cambiar = egui::Button::new(
+                            egui::RichText::new("Cambiar").color(egui::Color32::WHITE),
+                        )
+                        .fill(COLOR_ACENTO)
+                        .rounding(6.0)
+                        .min_size(egui::Vec2::new(100.0, 34.0));
+                        if ui.add(btn_cambiar).clicked()
+                            || ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        {
+                            self.submit_change_password();
+                        }
 
-            ui.add_space(20.0);
+                        if !self.status_message.is_empty() {
+                            ui.add_space(12.0);
+                            let color = if self.status_is_error {
+                                COLOR_ERROR
+                            } else {
+                                COLOR_EXITO
+                            };
+                            ui.colored_label(color, &self.status_message);
+                        }
 
-            if ui.button("Cambiar").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                self.submit_change_password();
-            }
-
-            if !self.status_message.is_empty() {
-                ui.add_space(10.0);
-                let color = if self.status_is_error {
-                    egui::Color32::from_rgb(255, 100, 100)
-                } else {
-                    egui::Color32::from_rgb(100, 255, 100)
-                };
-                ui.colored_label(color, &self.status_message);
-            }
-
-            ui.add_space(20.0);
-            if ui.button("← Volver").clicked() {
-                self.screen = Screen::Main;
-                self.change_old_password = Zeroizing::new(String::new());
-                self.change_new_password = Zeroizing::new(String::new());
-                self.change_new_confirm = Zeroizing::new(String::new());
-                self.clear_status();
-            }
+                        ui.add_space(16.0);
+                        let btn_volver = egui::Button::new(
+                            egui::RichText::new("← Volver").color(COLOR_TEXTO_SUAVE),
+                        )
+                        .rounding(6.0)
+                        .min_size(egui::Vec2::new(100.0, 34.0));
+                        if ui.add(btn_volver).clicked() {
+                            self.screen = Screen::Main;
+                            self.change_old_password = Zeroizing::new(String::new());
+                            self.change_new_password = Zeroizing::new(String::new());
+                            self.change_new_confirm = Zeroizing::new(String::new());
+                            self.clear_status();
+                        }
+                    });
+                });
         });
     }
 }
