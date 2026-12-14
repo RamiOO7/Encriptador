@@ -270,7 +270,7 @@ impl BovedaApp {
 
                         // Botón crear bóveda
                         let btn_crear = egui::Button::new(
-                            egui::RichText::new("➕ Crear bóveda nueva")
+                            egui::RichText::new("✨ Crear bóveda nueva")
                                 .color(egui::Color32::WHITE)
                                 .strong(),
                         )
@@ -287,7 +287,7 @@ impl BovedaApp {
 
                         // Botón abrir bóveda
                         let btn_abrir = egui::Button::new(
-                            egui::RichText::new("📂 Abrir bóveda existente")
+                            egui::RichText::new("🔓 Abrir bóveda existente")
                                 .color(COLOR_TEXTO)
                                 .strong(),
                         )
@@ -568,7 +568,7 @@ impl BovedaApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let btn_bloquear = egui::Button::new(
-                        egui::RichText::new("🔒 Bloquear")
+                        egui::RichText::new("🔐 Bloquear")
                             .color(egui::Color32::WHITE)
                             .strong(),
                     )
@@ -597,12 +597,21 @@ impl BovedaApp {
                     if let Some(al) = &self.auto_lock {
                         if al.is_enabled() && self.vault_key.is_some() && al.remaining_secs() > 0 {
                             ui.add_space(16.0);
+                            let restante = al.remaining_secs();
+                            let minutos = restante / 60;
+                            let segundos = restante % 60;
+                            let color = if restante <= 60 {
+                                COLOR_ADVERTENCIA
+                            } else {
+                                egui::Color32::from_rgb(220, 230, 240)
+                            };
                             ui.label(
                                 egui::RichText::new(format!(
-                                    "⏱️ Bloqueo automático en {} s",
-                                    al.remaining_secs()
+                                    "⏳ {:02}:{:02} para bloqueo automático",
+                                    minutos, segundos
                                 ))
-                                .color(egui::Color32::from_rgb(220, 230, 240)),
+                                .color(color)
+                                .strong(),
                             );
                         }
                     }
@@ -639,7 +648,7 @@ impl BovedaApp {
                 ui.add(btn).clicked()
             };
 
-            if style_btn(ui, "➕ Añadir archivos", COLOR_PRIMARIO) {
+            if style_btn(ui, "✨ Añadir archivos", COLOR_PRIMARIO) {
                 if let Some(path) = FileDialog::new().pick_file() {
                     self.new_file_path = Some(path);
                     self.do_add_file();
@@ -651,7 +660,7 @@ impl BovedaApp {
                     self.do_add_folder();
                 }
             }
-            if style_btn(ui, "⬇️ Extraer seleccionado(s)", COLOR_PRIMARIO) {
+            if style_btn(ui, "⬇ Extraer seleccionado(s)", COLOR_PRIMARIO) {
                 if self.selected_files.is_empty() {
                     self.set_status("Selecciona uno o más archivos de la lista", true);
                 } else if let Some(dir) = FileDialog::new().pick_folder() {
@@ -662,7 +671,7 @@ impl BovedaApp {
                     }
                 }
             }
-            if style_btn(ui, "🗑️ Eliminar seleccionado(s)", COLOR_ERROR) {
+            if style_btn(ui, "🗑 Eliminar seleccionado(s)", COLOR_ERROR) {
                 if self.selected_files.is_empty() {
                     self.set_status("Selecciona uno o más archivos de la lista", true);
                 } else {
@@ -671,7 +680,7 @@ impl BovedaApp {
                     self.do_remove_multiple(names);
                 }
             }
-            if style_btn(ui, "🔑 Cambiar contraseña", COLOR_PRIMARIO) {
+            if style_btn(ui, "🔐 Cambiar contraseña", COLOR_PRIMARIO) {
                 self.do_change_password();
             }
             if style_btn(ui, "🔄 Actualizar lista", COLOR_PRIMARIO) {
@@ -1079,13 +1088,13 @@ impl BovedaApp {
                         if style_btn(ui, "🔄 Actualizar", COLOR_PRIMARIO) {
                             self.reload_downloads();
                         }
-                        if style_btn(ui, "⬇️ Abrir seleccionado", COLOR_PRIMARIO) {
+                        if style_btn(ui, "⬇ Abrir seleccionado", COLOR_PRIMARIO) {
                             self.do_open_download();
                         }
-                        if style_btn(ui, "📁 Mostrar en carpeta", COLOR_PRIMARIO) {
+                        if style_btn(ui, "📂 Mostrar en carpeta", COLOR_PRIMARIO) {
                             self.do_show_in_download();
                         }
-                        if style_btn(ui, "🗑️ Eliminar descarga", COLOR_ERROR) {
+                        if style_btn(ui, "🗑 Eliminar descarga", COLOR_ERROR) {
                             self.do_remove_download();
                         }
                         if style_btn(ui, "← Volver a la bóveda", COLOR_PRIMARIO) {
