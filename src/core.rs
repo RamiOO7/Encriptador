@@ -1,0 +1,2279 @@
+//! boveda: bóveda cifrada personal con contraseña única.
+//!
+//! Diseño:
+//! - Contraseña -> Argon2id -> clave que "envuelve" una clave de bóveda ALEATORIA (AES-256-GCM).
+//!   Así cambiar la contraseña (`passwd`) no obliga a recifrar los archivos.
+//! - Cada archivo se cifra en trozos de 64 KiB con AES-256-GCM (modo stream BE32), con una
+//!   clave propia derivada por HKDF de la clave de bóveda y una sal aleatoria de 32 bytes.
+//!   Detecta manipulación, reordenación y truncado.
+//! - Los archivos se guardan como `<hex>.blob`; los nombres reales van en un índice cifrado.
+
+use aes_gcm::aead::{
+    generic_array::{typenum::U7, GenericArray},
+    stream::{DecryptorBE32, EncryptorBE32},
+    Aead, KeyInit,
+};
+use aes_gcm::Aes256Gcm;
+use anyhow::{anyhow, bail, Context, Result};
+use argon2::{Algorithm, Argon2, Params, Version};
+use colored::*;
+use hkdf::Hkdf;
+use indicatif::{HumanBytes, ProgressBar, ProgressStyle};
+use rand::{rngs::OsRng, RngCore};
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use std::{
+    collections::HashMap,
+    fs::{self, File},
+    io::{self, BufReader, BufWriter, Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, RwLock},
+    time::{Duration, Instant, SystemTime},
+};
+use zeroize::Zeroizing;
+use zxcvbn::zxcvbn;
+
+pub(crate) const CHUNK: usize = 64 * 1024;
+pub(crate) const MAGIC: &[u8; 4] = b"BVD1";
+const FORMAT_VERSION: u8 = 1;
+pub(crate) const MIN_PASS_LEN: usize = 12;
+const LOCK_FILE: &str = ".lock";
+const CONFIG_FILE: &str = "config.toml";
+// Argon2: mínimos seguros (OWASP: m=64MiB, t=3, p=1) y máximos de cordura
+// (evitan que un vault.meta manipulado provoque una reserva de memoria absurda).
+pub(crate) const ARGON2_MIN_M_COST: u32 = 64 * 1024;
+pub(crate) const ARGON2_MIN_T_COST: u32 = 3;
+pub(crate) const ARGON2_MIN_P_COST: u32 = 1;
+const ARGON2_MAX_M_COST: u32 = 1024 * 1024; // 1 GiB
+const ARGON2_MAX_T_COST: u32 = 20;
+const ARGON2_MAX_P_COST: u32 = 16;
+// Cabecera del stream: 12 bytes aleatorios guardados en el archivo. El modo stream BE32 de
+// AES-GCM usa solo los 7 primeros como nonce (los otros 5 se guardan por compatibilidad de
+// formato). No hay riesgo de reutilización: cada archivo tiene su propia clave (sal de 32 bytes).
+pub(crate) const STREAM_PREFIX_BYTES: usize = 12;
+
+// Constantes de la app web (reutilizadas por la GUI para el rate limiting de desbloqueo)
+const SESSION_TOKEN_BYTES: usize = 32;
+const SESSION_TTL_SECS: u64 = 30 * 60; // 30 minutos
+const PASSWORD_MAX_ATTEMPTS: u32 = 5;
+const PASSWORD_LOCKOUT_BASE_SECS: u64 = 2; // backoff exponencial: 1, 2, 4, 8, 16, 32, 60...
+const PASSWORD_LOCKOUT_MAX_SECS: u64 = 60; // tope máximo de bloqueo
+
+pub(crate) type Key = Zeroizing<[u8; 32]>;
+
+/// Retardo de bloqueo exponencial con tope máximo y sin overflow.
+/// `failed` = número de fallos consecutivos (1 = primer fallo).
+pub(crate) fn lockout_delay_secs(failed: u32) -> u64 {
+    PASSWORD_LOCKOUT_BASE_SECS
+        .saturating_pow(failed.saturating_sub(1))
+        .min(PASSWORD_LOCKOUT_MAX_SECS)
+}
+
+pub(crate) static VAULT_PASSWORD: Mutex<Option<Zeroizing<String>>> = Mutex::new(None);
+
+// ---------- Sesiones y rate limiting (en memoria, se borran al cerrar) ----------
+
+#[derive(Clone)]
+pub(crate) struct SessionStore {
+    sessions: Arc<RwLock<HashMap<String, SessionData>>>,
+    failed_attempts: Arc<RwLock<HashMap<String, (u32, Instant)>>>, // clave -> (intentos, último)
+}
+
+#[derive(Clone)]
+pub(crate) struct SessionData {
+    pub(crate) vault_key: Key,
+    pub(crate) created_at: Instant,
+    pub(crate) last_access: Instant,
+    pub(crate) vault_path: PathBuf,
+}
+
+impl SessionStore {
+    pub(crate) fn new() -> Self {
+        Self {
+            sessions: Arc::new(RwLock::new(HashMap::new())),
+            failed_attempts: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    pub(crate) fn create_session(&self, vault_key: Key, vault_path: PathBuf) -> String {
+        let mut token_bytes = [0u8; SESSION_TOKEN_BYTES];
+        OsRng.fill_bytes(&mut token_bytes);
+        let token = hex::encode(token_bytes);
+        let now = Instant::now();
+        let session = SessionData {
+            vault_key,
+            created_at: now,
+            last_access: now,
+            vault_path,
+        };
+        self.sessions
+            .write()
+            .unwrap()
+            .insert(token.clone(), session);
+        token
+    }
+
+    /// Valida la sesión (TTL + inactividad). Si `touch` es true y la sesión es válida,
+    /// renueva `last_access` EN EL ALMACÉN. Las sesiones caducadas se eliminan.
+    pub(crate) fn validate_session(
+        &self,
+        token: &str,
+        auto_lock_secs: u64,
+        touch: bool,
+    ) -> Option<SessionData> {
+        let mut sessions = self.sessions.write().unwrap();
+        let s = sessions.get(token)?;
+        let expired = s.created_at.elapsed() > Duration::from_secs(SESSION_TTL_SECS)
+            || (auto_lock_secs > 0
+                && s.last_access.elapsed() > Duration::from_secs(auto_lock_secs));
+        if expired {
+            sessions.remove(token);
+            return None;
+        }
+        let s = sessions.get_mut(token)?;
+        if touch {
+            s.last_access = Instant::now();
+        }
+        Some(s.clone())
+    }
+
+    pub(crate) fn delete_session(&self, token: &str) {
+        self.sessions.write().unwrap().remove(token);
+    }
+
+    pub(crate) fn clear_all(&self) {
+        self.sessions.write().unwrap().clear();
+        self.failed_attempts.write().unwrap().clear();
+    }
+
+    pub(crate) fn record_failed_attempt(&self, key: &str) -> u64 {
+        let mut attempts = self.failed_attempts.write().unwrap();
+        let now = Instant::now();
+        let entry = attempts.entry(key.to_string()).or_insert((0, now));
+        entry.0 = entry.0.saturating_add(1);
+        entry.1 = now;
+        lockout_delay_secs(entry.0)
+    }
+
+    pub(crate) fn check_rate_limit(&self, key: &str) -> Option<u64> {
+        let attempts = self.failed_attempts.read().unwrap();
+        if let Some((count, last)) = attempts.get(key) {
+            if *count >= PASSWORD_MAX_ATTEMPTS {
+                let delay = lockout_delay_secs(*count);
+                let elapsed = last.elapsed().as_secs();
+                if elapsed < delay {
+                    return Some(delay - elapsed);
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn clear_failed_attempts(&self, key: &str) {
+        self.failed_attempts.write().unwrap().remove(key);
+    }
+}
+
+// ---------- Configuración ----------
+
+#[derive(Serialize, Deserialize, Default, Clone)]
+pub(crate) struct Config {
+    pub(crate) vault_path: Option<String>,
+    pub(crate) default_recursive: Option<bool>,
+    pub(crate) default_output: Option<String>,
+    pub(crate) show_progress: Option<bool>,
+    pub(crate) verbosity: Option<u8>,
+    pub(crate) interactive: Option<bool>,
+}
+
+pub(crate) fn config_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("boveda")
+        .join(CONFIG_FILE)
+}
+
+pub(crate) fn load_config() -> Config {
+    let path = config_path();
+    if path.exists() {
+        if let Ok(content) = fs::read_to_string(&path) {
+            if let Ok(config) = toml::from_str(&content) {
+                return config;
+            }
+        }
+    }
+    Config::default()
+}
+
+pub(crate) fn save_config(config: &Config) -> Result<()> {
+    let path = config_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let content = toml::to_string_pretty(config)?;
+    fs::write(path, content)?;
+    Ok(())
+}
+
+/// Carpeta de la bóveda por defecto: junto al ejecutable (modo portable para el pendrive).
+pub(crate) fn default_vault_dir() -> PathBuf {
+    crate::paths::vault_dir()
+}
+
+pub(crate) fn get_vault_path(cli_vault: &Path, config: &Config) -> PathBuf {
+    cli_vault
+        .to_str()
+        .filter(|s| *s != crate::paths::VAULT_DIR_NAME)
+        .map(PathBuf::from)
+        .or_else(|| config.vault_path.clone().map(PathBuf::from))
+        .unwrap_or_else(default_vault_dir)
+}
+
+fn verbosity_level(config: &Config) -> u8 {
+    config.verbosity.unwrap_or(0)
+}
+
+fn should_show_progress(config: &Config) -> bool {
+    config.show_progress.unwrap_or(true) && verbosity_level(config) < 2
+}
+
+fn is_interactive(config: &Config) -> bool {
+    config.interactive.unwrap_or(true)
+}
+
+pub(crate) fn print_info(config: &Config, msg: &str) {
+    if verbosity_level(config) > 0 {
+        println!("{} {}", "\u{2139}".blue(), msg);
+    } else {
+        println!("{}", msg);
+    }
+}
+
+pub(crate) fn print_success(_config: &Config, msg: &str) {
+    println!("{} {}", "\u{2713}".green(), msg);
+}
+
+fn print_warning(_config: &Config, msg: &str) {
+    eprintln!("{} {}", "\u{26A0}".yellow(), msg);
+}
+
+fn check_password_strength(password: &str, config: &Config) -> Result<()> {
+    let result = zxcvbn(password, &[]);
+    // Entropía en bits = log2(guesses) = guesses_log10 * log2(10)
+    let entropy_bits = result.guesses_log10() * 3.3219280948873626;
+    let score = result.score();
+    let score_num = score as u8;
+
+    if score_num < 3 {
+        print_warning(
+            config,
+            &format!(
+                "Contraseña débil (entropía: {:.1} bits, puntuación: {}/4)",
+                entropy_bits, score_num
+            ),
+        );
+
+        if let Some(feedback) = result.feedback() {
+            if let Some(warning) = feedback.warning() {
+                print_warning(config, &format!("Advertencia: {:?}", warning));
+            }
+            for suggestion in feedback.suggestions() {
+                print_info(config, &format!("Sugerencia: {:?}", suggestion));
+            }
+        }
+    } else {
+        print_success(
+            config,
+            &format!(
+                "Contraseña fuerte (entropía: {:.1} bits, puntuación: {}/4)",
+                entropy_bits, score_num
+            ),
+        );
+    }
+    Ok(())
+}
+
+fn confirm_destructive(config: &Config, action: &str, target: &str) -> Result<bool> {
+    if !is_interactive(config) {
+        return Ok(true);
+    }
+
+    print!("{} {} '{}'? [y/N] ", "\u{26A0}".yellow(), action, target);
+    io::stdout().flush()?;
+
+    let mut input = String::new();
+    io::stdin().read_line(&mut input)?;
+    Ok(input.trim().eq_ignore_ascii_case("y"))
+}
+
+fn create_progress_bar(len: u64, msg: &str, config: &Config) -> Option<ProgressBar> {
+    if !should_show_progress(config) {
+        return None;
+    }
+
+    let pb = ProgressBar::new(len);
+    pb.set_style(
+        ProgressStyle::default_bar()
+            .template("{spinner:.green} [{elapsed_precise}] [{bar:40.cyan/blue}] {bytes}/{total_bytes} ({eta}) {msg}")
+            .unwrap()
+            .progress_chars("#>-"),
+    );
+    pb.set_message(msg.to_string());
+    Some(pb)
+}
+
+// ---------- Formato de bóveda ----------
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Meta {
+    pub(crate) version: u8,
+    pub(crate) salt: String,
+    pub(crate) m_cost: u32,
+    pub(crate) t_cost: u32,
+    pub(crate) p_cost: u32,
+    pub(crate) wrapped_key: String, // hex(nonce || ciphertext): clave de bóveda cifrada con la clave de Argon2
+}
+
+impl Meta {
+    fn validate_version(&self) -> Result<()> {
+        if self.version != FORMAT_VERSION {
+            bail!(
+                "Versión de formato no soportada: {} (esperada {})",
+                self.version,
+                FORMAT_VERSION
+            );
+        }
+        if self.m_cost < ARGON2_MIN_M_COST
+            || self.t_cost < ARGON2_MIN_T_COST
+            || self.p_cost < ARGON2_MIN_P_COST
+        {
+            bail!(
+                "Parámetros Argon2 por debajo del mínimo seguro (m>={}, t>={}, p>={})",
+                ARGON2_MIN_M_COST,
+                ARGON2_MIN_T_COST,
+                ARGON2_MIN_P_COST
+            );
+        }
+        if self.m_cost > ARGON2_MAX_M_COST
+            || self.t_cost > ARGON2_MAX_T_COST
+            || self.p_cost > ARGON2_MAX_P_COST
+        {
+            bail!("Parámetros Argon2 fuera de rango: vault.meta dañado o manipulado");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub(crate) struct Entry {
+    pub(crate) name: String,
+    pub(crate) blob: String,
+    pub(crate) size: u64,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+pub(crate) struct Index {
+    pub(crate) entries: Vec<Entry>,
+}
+
+// ---------- utilidades criptográficas ----------
+
+fn kdf(password: &str, salt: &[u8], m: u32, t: u32, p: u32) -> Result<Key> {
+    let params = Params::new(m, t, p, Some(32)).map_err(|e| anyhow!("Parámetros Argon2: {e}"))?;
+    let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut out = Zeroizing::new([0u8; 32]);
+    argon
+        .hash_password_into(password.as_bytes(), salt, &mut *out)
+        .map_err(|e| anyhow!("Error Argon2: {e}"))?;
+    Ok(out)
+}
+
+pub(crate) fn subkey(master: &[u8; 32], salt: &[u8], info: &[u8]) -> Result<Key> {
+    let hk = Hkdf::<Sha256>::new(Some(salt), master);
+    let mut out = Zeroizing::new([0u8; 32]);
+    hk.expand(info, &mut *out)
+        .map_err(|e| anyhow!("HKDF expand falló: {e}"))?;
+    Ok(out)
+}
+
+pub(crate) fn cipher(key: &[u8; 32]) -> Result<Aes256Gcm> {
+    Aes256Gcm::new_from_slice(key).map_err(|e| anyhow!("Clave inválida: {e}"))
+}
+
+/// Cifra de una vez (para datos pequeños). Devuelve nonce || ciphertext.
+fn seal(key: &[u8; 32], plaintext: &[u8]) -> Result<Vec<u8>> {
+    let mut nonce = [0u8; 12];
+    OsRng.fill_bytes(&mut nonce);
+    let ct = cipher(key)?
+        .encrypt(GenericArray::from_slice(&nonce), plaintext)
+        .map_err(|_| anyhow!("Fallo al cifrar"))?;
+    let mut out = nonce.to_vec();
+    out.extend(ct);
+    Ok(out)
+}
+
+pub(crate) fn open(key: &[u8; 32], data: &[u8]) -> Result<Vec<u8>> {
+    if data.len() < 12 + 16 {
+        bail!("Datos demasiado cortos");
+    }
+    let (nonce, ct) = data.split_at(12);
+    cipher(key)?
+        .decrypt(GenericArray::from_slice(nonce), ct)
+        .map_err(|_| anyhow!("Contraseña incorrecta o datos dañados"))
+}
+
+// ---------- E/S ----------
+
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    {
+        let mut file = File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.flush()?;
+        file.sync_all()?; // fsync para durabilidad
+    }
+    fs::rename(&tmp, path)?;
+    // fsync del directorio para que el rename persista (en Windows abrir un directorio
+    // con File::open falla, así que solo se hace en Unix)
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        let dir = File::open(parent)?;
+        dir.sync_all()?;
+    }
+    Ok(())
+}
+
+/// Contraseña por variable de entorno: SOLO en builds de test (no en el ejecutable real,
+/// porque las variables de entorno las heredan los procesos hijos).
+#[cfg(test)]
+fn env_password(var: &str) -> Result<Option<Zeroizing<String>>> {
+    match std::env::var(var) {
+        Ok(p) if p.chars().count() >= MIN_PASS_LEN => Ok(Some(Zeroizing::new(p))),
+        Ok(_) => bail!("La contraseña de {var} es demasiado corta (mínimo {MIN_PASS_LEN})"),
+        Err(_) => Ok(None),
+    }
+}
+
+#[cfg(not(test))]
+fn env_password(_var: &str) -> Result<Option<Zeroizing<String>>> {
+    Ok(None)
+}
+
+fn prompt_password(msg: &str) -> Result<Zeroizing<String>> {
+    if let Some(p) = env_password("BOVEDA_PASSWORD")? {
+        return Ok(p);
+    }
+    print!("{msg}");
+    io::stdout().flush()?;
+    Ok(Zeroizing::new(rpassword::read_password()?))
+}
+
+fn get_password() -> Result<Zeroizing<String>> {
+    // Cachear la contraseña en memoria durante la ejecución
+    {
+        let guard = VAULT_PASSWORD.lock().unwrap();
+        if let Some(pass) = guard.as_ref() {
+            return Ok(pass.clone());
+        }
+    }
+    let pass = prompt_password("Contraseña: ")?;
+    VAULT_PASSWORD.lock().unwrap().replace(pass.clone());
+    Ok(pass)
+}
+
+fn read_full(r: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
+    let mut total = 0;
+    while total < buf.len() {
+        let n = r.read(&mut buf[total..])?;
+        if n == 0 {
+            break;
+        }
+        total += n;
+    }
+    Ok(total)
+}
+
+fn read_frame(r: &mut impl Read) -> Result<Option<Vec<u8>>> {
+    let mut len = [0u8; 4];
+    let n = read_full(r, &mut len)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if n < 4 {
+        bail!("Archivo cifrado truncado");
+    }
+    let len = u32::from_le_bytes(len) as usize;
+    if len > CHUNK + 16 {
+        bail!("Archivo cifrado corrupto");
+    }
+    let mut buf = vec![0u8; len];
+    r.read_exact(&mut buf).context("Archivo cifrado truncado")?;
+    Ok(Some(buf))
+}
+
+pub(crate) fn write_frame(w: &mut impl Write, ct: &[u8]) -> Result<()> {
+    w.write_all(&(ct.len() as u32).to_le_bytes())?;
+    w.write_all(ct)?;
+    Ok(())
+}
+
+// ---------- Bloqueo de la bóveda (reintenta con backoff) ----------
+
+pub(crate) struct VaultLock {
+    _file: File,
+    lock_path: PathBuf,
+}
+
+impl VaultLock {
+    pub(crate) fn acquire(dir: &Path) -> Result<Self> {
+        let lock_path = dir.join(LOCK_FILE);
+        let mut delay = Duration::from_millis(10);
+        let max_delay = Duration::from_millis(500);
+        let start = Instant::now();
+        let timeout = Duration::from_secs(10);
+
+        loop {
+            match fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&lock_path)
+            {
+                Ok(mut file) => {
+                    let _ = writeln!(file, "{}", std::process::id());
+                    return Ok(VaultLock {
+                        _file: file,
+                        lock_path,
+                    });
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    if start.elapsed() >= timeout {
+                        bail!(
+                            "No se pudo obtener el bloqueo de la bóveda tras 10 s (¿otro proceso la está usando? Si no, borra el archivo .lock)"
+                        );
+                    }
+                    std::thread::sleep(delay);
+                    delay = (delay * 2).min(max_delay);
+                }
+                Err(e) => {
+                    return Err(e).context("No se pudo crear el archivo de bloqueo");
+                }
+            }
+        }
+    }
+}
+
+impl Drop for VaultLock {
+    fn drop(&mut self) {
+        // En Windows el archivo .lock persistiría y bloquearía create_new(): lo borramos.
+        let _ = fs::remove_file(&self.lock_path);
+    }
+}
+
+// ---------- cifrado de archivos (streaming) ----------
+
+fn encrypt_file_with_progress(
+    vault_key: &[u8; 32],
+    src: &Path,
+    dst: &Path,
+    mut on_bytes: Option<&mut dyn FnMut(u64)>,
+) -> Result<u64> {
+    let mut file_salt = [0u8; 32];
+    let mut prefix = [0u8; STREAM_PREFIX_BYTES];
+    OsRng.fill_bytes(&mut file_salt);
+    OsRng.fill_bytes(&mut prefix);
+    let fk = subkey(vault_key, &file_salt, b"boveda file v1")?;
+
+    let mut r =
+        BufReader::new(File::open(src).with_context(|| format!("No se pudo abrir {src:?}"))?);
+    let mut w = BufWriter::new(File::create(dst)?);
+    w.write_all(MAGIC)?;
+    w.write_all(&file_salt)?;
+    w.write_all(&prefix)?;
+
+    let mut enc = Some(EncryptorBE32::from_aead(
+        cipher(&fk)?,
+        GenericArray::<u8, U7>::from_slice(&prefix[..7]),
+    ));
+    let mut total = 0u64;
+    let mut buf = vec![0u8; CHUNK];
+    let mut n = read_full(&mut r, &mut buf)?;
+    loop {
+        total += n as u64;
+        if let Some(cb) = on_bytes.as_mut() {
+            cb(n as u64);
+        }
+        let mut next = vec![0u8; CHUNK];
+        let m = if n == CHUNK {
+            read_full(&mut r, &mut next)?
+        } else {
+            0
+        };
+        if m == 0 {
+            let ct = enc
+                .take()
+                .unwrap()
+                .encrypt_last(&buf[..n])
+                .map_err(|_| anyhow!("Fallo al cifrar"))?;
+            write_frame(&mut w, &ct)?;
+            break;
+        }
+        let ct = enc
+            .as_mut()
+            .unwrap()
+            .encrypt_next(&buf[..n])
+            .map_err(|_| anyhow!("Fallo al cifrar"))?;
+        write_frame(&mut w, &ct)?;
+        buf = next;
+        n = m;
+    }
+    w.flush()?;
+    w.get_mut().sync_all()?; // fsync del archivo cifrado
+    Ok(total)
+}
+
+/// Descifra un blob completo hacia `out`, verificando todos los trozos y el marcador de
+/// último trozo (detecta truncado). Devuelve los bytes descifrados.
+/// `on_bytes` se llama con los bytes descifrados verificados (progreso).
+fn decrypt_stream(
+    vault_key: &[u8; 32],
+    src: &Path,
+    out: &mut impl Write,
+    mut on_bytes: Option<&mut dyn FnMut(u64)>,
+) -> Result<u64> {
+    let mut r = BufReader::new(File::open(src).context("Falta el archivo cifrado en la bóveda")?);
+    let mut magic = [0u8; 4];
+    let mut file_salt = [0u8; 32];
+    let mut prefix = [0u8; STREAM_PREFIX_BYTES];
+    r.read_exact(&mut magic)
+        .context("Archivo cifrado truncado")?;
+    if &magic != MAGIC {
+        bail!("Formato de archivo desconocido");
+    }
+    r.read_exact(&mut file_salt)
+        .context("Archivo cifrado truncado")?;
+    r.read_exact(&mut prefix)
+        .context("Archivo cifrado truncado")?;
+    let fk = subkey(vault_key, &file_salt, b"boveda file v1")?;
+
+    let mut dec = Some(DecryptorBE32::from_aead(
+        cipher(&fk)?,
+        GenericArray::<u8, U7>::from_slice(&prefix[..7]),
+    ));
+    let bad = || anyhow!("Archivo manipulado o dañado");
+    let mut total = 0u64;
+    let mut cur = read_frame(&mut r)?.ok_or_else(bad)?;
+    loop {
+        match read_frame(&mut r)? {
+            Some(next) => {
+                let pt = dec
+                    .as_mut()
+                    .unwrap()
+                    .decrypt_next(cur.as_slice())
+                    .map_err(|_| bad())?;
+                out.write_all(&pt)?;
+                total += pt.len() as u64;
+                if let Some(cb) = on_bytes.as_mut() {
+                    cb(pt.len() as u64);
+                }
+                cur = next;
+            }
+            None => {
+                let pt = dec
+                    .take()
+                    .unwrap()
+                    .decrypt_last(cur.as_slice())
+                    .map_err(|_| bad())?;
+                out.write_all(&pt)?;
+                total += pt.len() as u64;
+                if let Some(cb) = on_bytes.as_mut() {
+                    cb(pt.len() as u64);
+                }
+                break;
+            }
+        }
+    }
+    Ok(total)
+}
+
+/// Descifra a un archivo temporal `.part` y solo lo renombra al nombre final si TODO el
+/// archivo se verificó. Así nunca queda un archivo parcial o sin verificar con el nombre real.
+/// `on_bytes` se llama con los bytes descifrados verificados (progreso).
+fn decrypt_file(
+    vault_key: &[u8; 32],
+    src: &Path,
+    dst: &Path,
+    on_bytes: Option<&mut dyn FnMut(u64)>,
+) -> Result<()> {
+    let mut tmp_name = dst.as_os_str().to_owned();
+    tmp_name.push(".part");
+    let tmp = PathBuf::from(tmp_name);
+
+    let result = (|| -> Result<()> {
+        let mut w = BufWriter::new(File::create(&tmp)?);
+        decrypt_stream(vault_key, src, &mut w, on_bytes)?;
+        w.flush()?;
+        Ok(())
+    })();
+
+    match result {
+        Ok(()) => {
+            fs::rename(&tmp, dst)?;
+            Ok(())
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
+// ---------- bóveda ----------
+
+pub(crate) struct Vault {
+    pub(crate) dir: PathBuf,
+    pub(crate) key: Key,
+    pub(crate) index: Index,
+    pub(crate) _lock: VaultLock,
+}
+
+/// Lee `vault.meta` y desenvuelve la clave de bóveda con la contraseña.
+pub(crate) fn read_vault_key(dir: &Path, password: &str) -> Result<Key> {
+    let meta: Meta = serde_json::from_slice(
+        &fs::read(dir.join("vault.meta")).context("No hay bóveda aquí. Ejecuta 'init' primero.")?,
+    )?;
+    meta.validate_version()?;
+    let salt = hex::decode(&meta.salt)?;
+    let wrap_key = kdf(password, &salt, meta.m_cost, meta.t_cost, meta.p_cost)?;
+    let wrapped = hex::decode(&meta.wrapped_key)?;
+    let raw = Zeroizing::new(open(&wrap_key, &wrapped)?);
+    if raw.len() != 32 {
+        bail!("Bóveda dañada");
+    }
+    let mut key = Zeroizing::new([0u8; 32]);
+    key.copy_from_slice(&raw);
+    Ok(key)
+}
+
+impl Vault {
+    fn index_key(&self) -> Result<Key> {
+        subkey(&self.key, b"boveda index", b"index v1")
+    }
+
+    pub(crate) fn save_index(&self) -> Result<()> {
+        let plain = serde_json::to_vec(&self.index)?;
+        let enc = seal(&*self.index_key()?, &plain)?;
+        write_atomic(&self.dir.join("index.enc"), &enc)
+    }
+
+    /// Abre la bóveda con una clave ya derivada (sin interacción de consola).
+    pub(crate) fn open_with_key(dir: &Path, key: &[u8; 32]) -> Result<Vault> {
+        let _lock = VaultLock::acquire(dir)?;
+        let index_key = subkey(key, b"boveda index", b"index v1")?;
+        let enc = fs::read(dir.join("index.enc")).context("Falta index.enc")?;
+        let index: Index = serde_json::from_slice(&open(&index_key, &enc)?)?;
+        Ok(Vault {
+            dir: dir.to_path_buf(),
+            key: Zeroizing::new(*key),
+            index,
+            _lock,
+        })
+    }
+
+    /// Abre la bóveda con la contraseña dada.
+    pub(crate) fn open_with_password(dir: &Path, password: &str) -> Result<Vault> {
+        let key = read_vault_key(dir, password)?;
+        Self::open_with_key(dir, &key)
+    }
+}
+
+fn list_vault_entries(dir: &Path, password: &str) -> Result<Vec<Entry>> {
+    let v = Vault::open_with_password(dir, password)?;
+    Ok(v.index.entries)
+}
+
+pub(crate) fn new_meta(
+    password: &str,
+    vault_key: &[u8; 32],
+    m_cost: u32,
+    t_cost: u32,
+    p_cost: u32,
+) -> Result<Meta> {
+    let m = m_cost.max(ARGON2_MIN_M_COST);
+    let t = t_cost.max(ARGON2_MIN_T_COST);
+    let p = p_cost.max(ARGON2_MIN_P_COST);
+    let mut salt = [0u8; 16];
+    OsRng.fill_bytes(&mut salt);
+    let wrap_key = kdf(password, &salt, m, t, p)?;
+    Ok(Meta {
+        version: FORMAT_VERSION,
+        salt: hex::encode(salt),
+        m_cost: m,
+        t_cost: t,
+        p_cost: p,
+        wrapped_key: hex::encode(seal(&wrap_key, vault_key)?),
+    })
+}
+
+fn ask_new_password() -> Result<Zeroizing<String>> {
+    if let Some(p) = env_password("BOVEDA_NEW_PASSWORD")? {
+        return Ok(p);
+    }
+    let p1 = prompt_password(&format!(
+        "Nueva contraseña (mín. {MIN_PASS_LEN} caracteres, mejor una frase): "
+    ))?;
+    if p1.chars().count() < MIN_PASS_LEN {
+        bail!("Contraseña demasiado corta (mínimo {MIN_PASS_LEN} caracteres).");
+    }
+    let p2 = prompt_password("Repite la contraseña: ")?;
+    if *p1 != *p2 {
+        bail!("Las contraseñas no coinciden.");
+    }
+    Ok(p1)
+}
+
+/// Crea una bóveda con la contraseña dada (sin interacción de consola).
+pub(crate) fn init_with_password(
+    dir: &Path,
+    password: &str,
+    config: &Config,
+    dry_run: bool,
+) -> Result<()> {
+    if dir.join("vault.meta").exists() {
+        bail!("Ya existe una bóveda en {dir:?}");
+    }
+    check_password_strength(password, config)?;
+
+    if dry_run {
+        print_info(
+            config,
+            &format!("[DRY-RUN] Se crearía bóveda en: {}", dir.display()),
+        );
+        return Ok(());
+    }
+
+    fs::create_dir_all(dir)?;
+    let mut key = Zeroizing::new([0u8; 32]);
+    OsRng.fill_bytes(&mut *key);
+    let meta = new_meta(
+        password,
+        &key,
+        ARGON2_MIN_M_COST,
+        ARGON2_MIN_T_COST,
+        ARGON2_MIN_P_COST,
+    )?;
+    let v = Vault {
+        dir: dir.to_path_buf(),
+        key,
+        index: Index::default(),
+        _lock: VaultLock::acquire(dir)?,
+    };
+    v.save_index()?;
+    write_atomic(&dir.join("vault.meta"), &serde_json::to_vec_pretty(&meta)?)?;
+    print_success(
+        config,
+        &format!(
+            "Bóveda creada en {}. Si olvidas la contraseña, los datos no se pueden recuperar.",
+            dir.display()
+        ),
+    );
+    Ok(())
+}
+
+pub(crate) fn cmd_init(dir: &Path, config: &Config, dry_run: bool) -> Result<()> {
+    if dir.join("vault.meta").exists() {
+        bail!("Ya existe una bóveda en {dir:?}");
+    }
+    let pass = ask_new_password()?;
+    init_with_password(dir, &pass, config, dry_run)
+}
+
+/// Valida que un nombre de archivo no intente path traversal
+pub(crate) fn validate_safe_name(name: &str) -> Result<()> {
+    if name.is_empty() {
+        bail!("Nombre de archivo vacío");
+    }
+    let path = Path::new(name);
+    if path.is_absolute() {
+        bail!("El nombre de archivo no puede ser una ruta absoluta: {name}");
+    }
+    for component in path.components() {
+        match component {
+            std::path::Component::ParentDir => bail!("Path traversal detectado en nombre: {name}"),
+            std::path::Component::CurDir => bail!("Componente '.' no permitido en nombre: {name}"),
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                bail!("Ruta absoluta o con unidad no permitida en nombre: {name}")
+            }
+            std::path::Component::Normal(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// Recopila archivos preservando rutas relativas al directorio base
+fn collect_files(paths: &[PathBuf], recursive: bool) -> Result<Vec<(String, PathBuf)>> {
+    let mut files = Vec::new();
+    for p in paths {
+        let p = p
+            .canonicalize()
+            .with_context(|| format!("No se pudo resolver ruta: {p:?}"))?;
+        if p.is_file() {
+            let name = p
+                .file_name()
+                .context("Nombre inválido")?
+                .to_string_lossy()
+                .to_string();
+            validate_safe_name(&name)?;
+            files.push((name, p));
+        } else if p.is_dir() {
+            if !recursive {
+                bail!("{p:?} es una carpeta. Usa -r para añadir recursivamente.");
+            }
+            for entry in walkdir::WalkDir::new(&p).into_iter().filter_map(|e| e.ok()) {
+                if entry.file_type().is_file() {
+                    let abs_path = entry.path().to_path_buf();
+                    let rel_path = abs_path
+                        .strip_prefix(&p)
+                        .context("Error calculando ruta relativa")?
+                        .to_string_lossy()
+                        .to_string();
+                    // Normalizar separadores a '/'
+                    let rel_path = rel_path.replace('\\', "/");
+                    validate_safe_name(&rel_path)?;
+                    files.push((rel_path, abs_path));
+                }
+            }
+        } else {
+            bail!("{p:?} no existe");
+        }
+    }
+    Ok(files)
+}
+
+/// Cifra y añade archivos con una clave de bóveda dada (sin interacción de consola).
+/// `on_progress` recibe fracción (0.0 ..= 1.0) y mensaje descriptivo.
+pub(crate) fn add_with_key(
+    dir: &Path,
+    paths: &[PathBuf],
+    recursive: bool,
+    key: &[u8; 32],
+    config: &Config,
+    dry_run: bool,
+    mut on_progress: Option<&mut dyn FnMut(f32, &str)>,
+) -> Result<()> {
+    let files = collect_files(paths, recursive)?;
+    if files.is_empty() {
+        bail!("No hay archivos para añadir.");
+    }
+
+    if dry_run {
+        print_info(config, "[DRY-RUN] Se añadirían los siguientes archivos:");
+        for (name, path) in &files {
+            let size = fs::metadata(path)?.len();
+            println!("  {} ({})", name, HumanBytes(size));
+        }
+        return Ok(());
+    }
+
+    let total_size: u64 = files
+        .iter()
+        .map(|(_, p)| fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+        .sum();
+    let mut bytes_done: u64 = 0;
+
+    let mut v = Vault::open_with_key(dir, key)?;
+
+    for (name, src_path) in files {
+        let mut id = [0u8; 16];
+        OsRng.fill_bytes(&mut id);
+        let blob = format!("{}.blob", hex::encode(id));
+        let tmp = dir.join(format!("{blob}.tmp"));
+        let size = match encrypt_file_with_progress(
+            key,
+            &src_path,
+            &tmp,
+            Some(&mut |n| {
+                bytes_done += n;
+                if let Some(cb) = on_progress.as_mut() {
+                    let frac = if total_size > 0 {
+                        bytes_done as f32 / total_size as f32
+                    } else {
+                        1.0
+                    };
+                    cb(frac.min(1.0), &format!("Cifrando: {}", name));
+                }
+            }),
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
+            }
+        };
+        fs::rename(&tmp, dir.join(&blob))?;
+
+        let old = v.index.entries.iter().find(|e| e.name == name).cloned();
+        v.index.entries.retain(|e| e.name != name);
+        v.index.entries.push(Entry {
+            name: name.clone(),
+            blob,
+            size,
+        });
+        v.save_index()?;
+        if let Some(o) = old {
+            let _ = fs::remove_file(dir.join(o.blob));
+        }
+        if let Some(cb) = on_progress.as_mut() {
+            let frac = if total_size > 0 {
+                bytes_done as f32 / total_size as f32
+            } else {
+                1.0
+            };
+            cb(frac.min(1.0), &format!("Cifrado: {}", name));
+        } else {
+            print_success(config, &format!("Cifrado: {} ({})", name, HumanBytes(size)));
+        }
+    }
+
+    if let Some(cb) = on_progress.as_mut() {
+        cb(1.0, "Completado");
+    }
+    Ok(())
+}
+
+pub(crate) fn cmd_add(
+    dir: &Path,
+    paths: &[PathBuf],
+    recursive: bool,
+    config: &Config,
+    dry_run: bool,
+) -> Result<()> {
+    let pass = get_password()?;
+    let key = read_vault_key(dir, &pass)?;
+    let files = collect_files(paths, recursive)?;
+    if files.is_empty() {
+        bail!("No hay archivos para añadir.");
+    }
+    if dry_run {
+        print_info(config, "[DRY-RUN] Se añadirían los siguientes archivos:");
+        for (name, path) in &files {
+            let size = fs::metadata(path)?.len();
+            println!("  {} ({})", name, HumanBytes(size));
+        }
+        return Ok(());
+    }
+    let total_size: u64 = files
+        .iter()
+        .map(|(_, p)| fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+        .sum();
+    let mut pb = create_progress_bar(total_size, "Cifrando", config);
+    let per_file = pb.is_none();
+    let result = add_with_key(
+        dir,
+        paths,
+        recursive,
+        &key,
+        config,
+        false,
+        Some(&mut |frac, msg| {
+            if let Some(pb) = pb.as_mut() {
+                let _ = pb.set_position((frac * total_size as f32) as u64);
+                pb.set_message(msg.to_string());
+            } else if per_file {
+                print_success(config, msg);
+            }
+        }),
+    );
+    if let Some(pb) = pb {
+        pb.finish_with_message("Completado");
+    }
+    result
+}
+
+pub(crate) fn cmd_list(dir: &Path, config: &Config) -> Result<()> {
+    let pass = get_password()?;
+    let entries = list_vault_entries(dir, &pass)?;
+    print_info(config, &format!("{} archivo(s):", entries.len()));
+    for e in &entries {
+        println!("  {}  ({})", e.name, HumanBytes(e.size));
+    }
+    Ok(())
+}
+
+/// Descifra y extrae archivos con una clave de bóveda dada (sin interacción de consola).
+/// `on_progress` recibe fracción (0.0 ..= 1.0) y mensaje descriptivo.
+pub(crate) fn get_with_key(
+    dir: &Path,
+    name: &str,
+    out: &Path,
+    all: bool,
+    key: &[u8; 32],
+    config: &Config,
+    dry_run: bool,
+    mut on_progress: Option<&mut dyn FnMut(f32, &str)>,
+) -> Result<()> {
+    let v = Vault::open_with_key(dir, key)?;
+    let extract_all = all || name == "all";
+
+    let targets: Vec<Entry> = if extract_all {
+        v.index.entries.clone()
+    } else {
+        vec![v
+            .index
+            .entries
+            .iter()
+            .find(|e| e.name == name)
+            .cloned()
+            .context("Ese archivo no está en la bóveda")?]
+    };
+    for e in &targets {
+        validate_safe_name(&e.name)?;
+    }
+
+    if dry_run {
+        print_info(config, "[DRY-RUN] Se extraerían los siguientes archivos:");
+        for e in &targets {
+            println!(
+                "  {} ({}) -> {}",
+                e.name,
+                HumanBytes(e.size),
+                out.join(&e.name).display()
+            );
+        }
+        return Ok(());
+    }
+
+    fs::create_dir_all(out)?;
+    let total_size: u64 = targets.iter().map(|e| e.size).sum();
+    let mut bytes_done: u64 = 0;
+
+    for e in &targets {
+        let dst = out.join(&e.name);
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if dst.exists() {
+            if extract_all {
+                print_warning(config, &format!("Saltando {} (ya existe)", e.name));
+                continue;
+            }
+            bail!("{name} ya existe en la carpeta de destino; elige otra carpeta o bórralo.");
+        }
+        decrypt_file(
+            key,
+            &dir.join(&e.blob),
+            &dst,
+            Some(&mut |n| {
+                bytes_done += n;
+                if let Some(cb) = on_progress.as_mut() {
+                    let frac = if total_size > 0 {
+                        bytes_done as f32 / total_size as f32
+                    } else {
+                        1.0
+                    };
+                    cb(frac.min(1.0), &format!("Descifrado: {}", e.name));
+                }
+            }),
+        )?;
+        if let Some(cb) = on_progress.as_mut() {
+            let frac = if total_size > 0 {
+                bytes_done as f32 / total_size as f32
+            } else {
+                1.0
+            };
+            cb(frac.min(1.0), &format!("Descifrado: {}", e.name));
+        } else {
+            print_success(
+                config,
+                &format!("Descifrado: {} ({})", dst.display(), HumanBytes(e.size)),
+            );
+        }
+    }
+
+    if let Some(cb) = on_progress.as_mut() {
+        cb(1.0, "Completado");
+    }
+    Ok(())
+}
+
+pub(crate) fn cmd_get(
+    dir: &Path,
+    name: &str,
+    out: &Path,
+    all: bool,
+    config: &Config,
+    dry_run: bool,
+) -> Result<()> {
+    let pass = get_password()?;
+    let key = read_vault_key(dir, &pass)?;
+    let total_size = {
+        let v = Vault::open_with_key(dir, &key)?;
+        let extract_all = all || name == "all";
+        let targets: Vec<Entry> = if extract_all {
+            v.index.entries.clone()
+        } else {
+            vec![v
+                .index
+                .entries
+                .iter()
+                .find(|e| e.name == name)
+                .cloned()
+                .context("Ese archivo no está en la bóveda")?]
+        };
+        for e in &targets {
+            validate_safe_name(&e.name)?;
+        }
+        targets.iter().map(|e| e.size).sum()
+    };
+    fs::create_dir_all(out)?;
+    let mut pb = create_progress_bar(total_size, "Descifrando", config);
+    let result = get_with_key(
+        dir,
+        name,
+        out,
+        all,
+        &key,
+        config,
+        dry_run,
+        Some(&mut |frac, msg| {
+            if let Some(pb) = pb.as_mut() {
+                let _ = pb.set_position((frac * total_size as f32) as u64);
+                pb.set_message(msg.to_string());
+            }
+        }),
+    );
+    if let Some(pb) = pb {
+        pb.finish_with_message("Completado");
+    }
+    result
+}
+
+/// Elimina un archivo de la bóveda con una clave dada (sin interacción de consola).
+/// La confirmación la hace quien llama (GUI: diálogo en ventana; CLI: `cmd_rm`).
+pub(crate) fn rm_with_key(
+    dir: &Path,
+    name: &str,
+    key: &[u8; 32],
+    config: &Config,
+    dry_run: bool,
+) -> Result<()> {
+    let mut v = Vault::open_with_key(dir, key)?;
+    let e = v
+        .index
+        .entries
+        .iter()
+        .find(|e| e.name == name)
+        .cloned()
+        .context("Ese archivo no está en la bóveda")?;
+
+    if dry_run {
+        print_info(
+            config,
+            &format!("[DRY-RUN] Se eliminaría: {} ({})", name, HumanBytes(e.size)),
+        );
+        return Ok(());
+    }
+
+    v.index.entries.retain(|x| x.name != name);
+    v.save_index()?;
+    let _ = fs::remove_file(dir.join(e.blob));
+    print_success(
+        config,
+        &format!("Eliminado: {} ({})", name, HumanBytes(e.size)),
+    );
+    Ok(())
+}
+
+pub(crate) fn cmd_rm(dir: &Path, name: &str, config: &Config, dry_run: bool) -> Result<()> {
+    let pass = get_password()?;
+    let key = read_vault_key(dir, &pass)?;
+    let e = {
+        let v = Vault::open_with_key(dir, &key)?;
+        v.index
+            .entries
+            .iter()
+            .find(|e| e.name == name)
+            .cloned()
+            .context("Ese archivo no está en la bóveda")?
+    };
+
+    if dry_run {
+        print_info(
+            config,
+            &format!("[DRY-RUN] Se eliminaría: {} ({})", name, HumanBytes(e.size)),
+        );
+        return Ok(());
+    }
+
+    if !confirm_destructive(config, "Eliminar", name)? {
+        print_info(config, "Cancelado");
+        return Ok(());
+    }
+
+    rm_with_key(dir, name, &key, config, false)
+}
+
+/// Cambia la contraseña con las contraseñas vieja y nueva dadas (sin interacción de consola).
+/// No recifra los datos: solo re-envuelve la clave de bóveda.
+pub(crate) fn passwd_with_password(
+    dir: &Path,
+    old_password: &str,
+    new_password: &str,
+    config: &Config,
+    dry_run: bool,
+) -> Result<()> {
+    // Leer la clave valida que la contraseña antigua es correcta.
+    let key = read_vault_key(dir, old_password)?;
+    check_password_strength(new_password, config)?;
+
+    if dry_run {
+        print_info(
+            config,
+            "[DRY-RUN] Se cambiaría la contraseña (los datos no se recifran)",
+        );
+        return Ok(());
+    }
+
+    // Misma clave de bóveda y mismos parámetros Argon2: solo se re-envuelve la clave.
+    let meta_old: Meta = serde_json::from_slice(&fs::read(dir.join("vault.meta"))?)?;
+    let meta = new_meta(
+        new_password,
+        &key,
+        meta_old.m_cost,
+        meta_old.t_cost,
+        meta_old.p_cost,
+    )?;
+    write_atomic(&dir.join("vault.meta"), &serde_json::to_vec_pretty(&meta)?)?;
+
+    print_success(config, "Contraseña cambiada.");
+    Ok(())
+}
+
+pub(crate) fn cmd_passwd(dir: &Path, config: &Config, dry_run: bool) -> Result<()> {
+    let old = get_password()?;
+    let new = ask_new_password()?;
+    passwd_with_password(dir, &old, &new, config, dry_run)?;
+
+    // Limpiar la contraseña recordada para que la siguiente operación use la nueva
+    VAULT_PASSWORD.lock().unwrap().take();
+    std::env::remove_var("BOVEDA_PASSWORD");
+    std::env::remove_var("BOVEDA_NEW_PASSWORD");
+
+    Ok(())
+}
+
+/// Verifica la integridad de la bóveda con una clave dada (sin interacción de consola).
+/// `on_progress` recibe fracción (0.0 ..= 1.0) y mensaje descriptivo.
+pub(crate) fn verify_with_key(
+    dir: &Path,
+    key: &[u8; 32],
+    config: &Config,
+    mut on_progress: Option<&mut dyn FnMut(f32, &str)>,
+) -> Result<()> {
+    let v = Vault::open_with_key(dir, key)?;
+    print_info(
+        config,
+        &format!("Verificando {} archivo(s)...", v.index.entries.len()),
+    );
+    let total = v.index.entries.len() as u64;
+
+    // Índice sin blobs duplicados
+    let mut seen_blobs = std::collections::HashSet::new();
+    for e in &v.index.entries {
+        if !seen_blobs.insert(&e.blob) {
+            bail!("Índice corrupto: blob duplicado {}", e.blob);
+        }
+    }
+
+    for (i, e) in v.index.entries.iter().enumerate() {
+        let blob_path = dir.join(&e.blob);
+        if !blob_path.exists() {
+            bail!("Falta el blob de {}", e.name);
+        }
+        // Descifra TODO el archivo (descartando la salida) para verificar cada trozo
+        let written = decrypt_stream(key, &blob_path, &mut io::sink(), None)
+            .with_context(|| format!("{} - fallo de integridad", e.name))?;
+        if written != e.size {
+            bail!(
+                "{} - el tamaño descifrado ({}) no coincide con el del índice ({})",
+                e.name,
+                written,
+                e.size
+            );
+        }
+        if let Some(cb) = on_progress.as_mut() {
+            let frac = if total > 0 {
+                (i + 1) as f32 / total as f32
+            } else {
+                1.0
+            };
+            cb(frac.min(1.0), &format!("Verificado: {}", e.name));
+        } else {
+            print_success(config, &format!("  \u{2713} {}", e.name));
+        }
+    }
+
+    // Blobs huérfanos (no están en el índice)
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.ends_with(".blob") && !seen_blobs.contains(&name) {
+            print_warning(
+                config,
+                &format!("Blob huérfano detectado (no está en el índice): {}", name),
+            );
+        }
+    }
+
+    if let Some(cb) = on_progress.as_mut() {
+        cb(1.0, "Todos los archivos verificados correctamente");
+    } else {
+        print_success(config, "Todos los archivos verificados correctamente.");
+    }
+    Ok(())
+}
+
+pub(crate) fn cmd_verify(dir: &Path, config: &Config) -> Result<()> {
+    let pass = get_password()?;
+    let key = read_vault_key(dir, &pass)?;
+    let total = {
+        let v = Vault::open_with_key(dir, &key)?;
+        v.index.entries.len() as u64
+    };
+    let mut pb = create_progress_bar(total, "Verificando", config);
+    let result = verify_with_key(
+        dir,
+        &key,
+        config,
+        Some(&mut |frac, msg| {
+            if let Some(pb) = pb.as_mut() {
+                let _ = pb.set_position((frac * total as f32) as u64);
+                pb.set_message(msg.to_string());
+            }
+        }),
+    );
+    if let Some(pb) = pb {
+        pb.finish_with_message("Todos los archivos verificados correctamente");
+    }
+    result
+}
+
+// ---------- Carpeta de descargas de la bóveda (Descargas_Boveda junto al exe) ----------
+
+/// Información de un archivo descifrado en `Descargas_Boveda`.
+#[derive(Clone, Debug)]
+pub(crate) struct DownloadFile {
+    pub(crate) name: String,
+    pub(crate) rel_path: String,
+    pub(crate) size: u64,
+    pub(crate) modified: Option<SystemTime>,
+}
+
+/// Lista los archivos de `dir` (no recursivo), solo rutas dentro de `dir`
+/// para evitar path traversal.
+pub(crate) fn list_downloads(dir: &Path) -> Result<Vec<DownloadFile>> {
+    let mut out = Vec::new();
+    if !dir.exists() {
+        return Ok(out);
+    }
+    let base = fs::canonicalize(dir)?;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(canon) = fs::canonicalize(&path) else {
+            continue;
+        };
+        if !canon.starts_with(&base) {
+            continue; // ruta fuera de la carpeta de descargas
+        }
+        let rel_path = path
+            .strip_prefix(&dir)
+            .map(|p| p.to_string_lossy().replace('\\', "/").to_string())
+            .unwrap_or_else(|_| {
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string()
+            });
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        let meta = entry.metadata()?;
+        out.push(DownloadFile {
+            name,
+            rel_path,
+            size: meta.len(),
+            modified: meta.modified().ok(),
+        });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+/// Elimina un archivo de `dir` por su ruta relativa, solo si queda dentro de `dir`.
+pub(crate) fn remove_download(dir: &Path, rel_path: &str) -> Result<()> {
+    validate_safe_name(rel_path)?;
+    let base = fs::canonicalize(dir)?;
+    let path = dir.join(rel_path);
+    let canon = fs::canonicalize(&path)?; // el archivo debe existir
+    if !canon.starts_with(&base) {
+        bail!("Ruta fuera de la carpeta de descargas: {rel_path}");
+    }
+    fs::remove_file(&canon)?;
+    Ok(())
+}
+
+/// Abre un archivo con la aplicación predeterminada del sistema.
+pub(crate) fn open_file(path: &Path) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer").arg(path).spawn()?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::process::Command::new("xdg-open").arg(path).spawn()?;
+    }
+    Ok(())
+}
+
+/// Muestra el archivo en el explorador de archivos (Windows lo selecciona).
+pub(crate) fn show_in_folder(path: &Path) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(format!("/select,\"{}\"", path.to_string_lossy()))
+            .spawn()?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        open_file(path)?;
+    }
+    Ok(())
+}
+
+// ---------- Auto-bloqueo por inactividad ----------
+
+/// Valor por defecto del temporizador de auto-bloqueo: 10 minutos (0 = desactivado).
+pub(crate) const AUTO_LOCK_DEFAULT_SECS: u64 = 600;
+
+/// Temporizador de auto-bloqueo por inactividad.
+/// El reloj es inyectable para pruebas. La cuenta atrás de la GUI no cuenta como actividad.
+pub(crate) struct AutoLock {
+    delay_secs: u64,
+    last_activity: Instant,
+    now: Box<dyn Fn() -> Instant>,
+}
+
+impl AutoLock {
+    pub(crate) fn new(delay_secs: u64) -> Self {
+        Self::with_clock(delay_secs, Instant::now)
+    }
+
+    pub(crate) fn with_clock<F: Fn() -> Instant + 'static>(delay_secs: u64, now_fn: F) -> Self {
+        let now = now_fn();
+        Self {
+            delay_secs,
+            last_activity: now,
+            now: Box::new(now_fn),
+        }
+    }
+
+    /// Registra actividad real (ratón, teclado, clics, arrastre, operación en curso).
+    pub(crate) fn record_activity(&mut self) {
+        self.last_activity = (self.now)();
+    }
+
+    /// Segundos transcurridos desde la última actividad.
+    pub(crate) fn elapsed_secs(&self) -> u64 {
+        (self.now)().duration_since(self.last_activity).as_secs()
+    }
+
+    /// Segundos que quedan antes del bloqueo.
+    pub(crate) fn remaining_secs(&self) -> u64 {
+        self.delay_secs.saturating_sub(self.elapsed_secs())
+    }
+
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.delay_secs > 0
+    }
+
+    /// Debe bloquearse ahora porque la inactividad superó el retardo.
+    pub(crate) fn should_lock(&self) -> bool {
+        self.is_enabled() && self.remaining_secs() == 0
+    }
+}
+
+impl Default for AutoLock {
+    fn default() -> Self {
+        Self::new(AUTO_LOCK_DEFAULT_SECS)
+    }
+}
+
+// ---------- TESTS ----------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serial_test::serial;
+    use std::env;
+    use std::sync::{Arc, Mutex};
+    use tempfile::{tempdir, TempDir};
+
+    fn setup_test_vault() -> (tempfile::TempDir, PathBuf, Zeroizing<String>, Config) {
+        let tmp = tempdir().unwrap();
+        let vault_dir = tmp.path().join("vault");
+        let pass = Zeroizing::new("testpassword123456".to_string());
+        env::set_var("BOVEDA_PASSWORD", pass.as_str());
+        env::remove_var("BOVEDA_NEW_PASSWORD");
+        VAULT_PASSWORD.lock().unwrap().replace(pass.clone());
+        let config = Config {
+            interactive: Some(false),   // sin confirmaciones en tests
+            show_progress: Some(false), // sin barras de progreso en tests
+            ..Default::default()
+        };
+        (tmp, vault_dir, pass, config)
+    }
+
+    fn create_test_file(dir: &Path, name: &str, content: &[u8]) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, content).unwrap();
+        path
+    }
+
+    /// Crea una bóveda vacía "a mano" y devuelve el objeto abierto.
+    fn make_vault(vault_dir: &Path) -> Vault {
+        fs::create_dir_all(vault_dir).unwrap();
+        let mut key = Zeroizing::new([0u8; 32]);
+        OsRng.fill_bytes(&mut *key);
+        let meta = new_meta(
+            "testpassword123456",
+            &key,
+            ARGON2_MIN_M_COST,
+            ARGON2_MIN_T_COST,
+            ARGON2_MIN_P_COST,
+        )
+        .unwrap();
+        let v = Vault {
+            dir: vault_dir.to_path_buf(),
+            key,
+            index: Index::default(),
+            _lock: VaultLock::acquire(vault_dir).unwrap(),
+        };
+        v.save_index().unwrap();
+        write_atomic(
+            &vault_dir.join("vault.meta"),
+            &serde_json::to_vec_pretty(&meta).unwrap(),
+        )
+        .unwrap();
+        v
+    }
+
+    fn roundtrip(content: &[u8]) {
+        let (tmp, vault_dir, _pass, _config) = setup_test_vault();
+        let v = make_vault(&vault_dir);
+
+        let src = create_test_file(tmp.path(), "in.bin", content);
+        let mut id = [0u8; 16];
+        OsRng.fill_bytes(&mut id);
+        let blob = format!("{}.blob", hex::encode(id));
+        let size = encrypt_file_with_progress(&v.key, &src, &vault_dir.join(&blob), None).unwrap();
+        assert_eq!(size, content.len() as u64);
+
+        let dst = tmp.path().join("out.bin");
+        decrypt_file(&v.key, &vault_dir.join(&blob), &dst, None).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), content);
+    }
+
+    #[test]
+    fn test_kdf_deterministic() {
+        let salt = [42u8; 16];
+        let k1 = kdf("password123456", &salt, 65536, 3, 1).unwrap();
+        let k2 = kdf("password123456", &salt, 65536, 3, 1).unwrap();
+        assert_eq!(*k1, *k2);
+    }
+
+    #[test]
+    fn test_kdf_different_passwords() {
+        let salt = [42u8; 16];
+        let k1 = kdf("password123456", &salt, 65536, 3, 1).unwrap();
+        let k2 = kdf("differentpass123", &salt, 65536, 3, 1).unwrap();
+        assert_ne!(*k1, *k2);
+    }
+
+    #[test]
+    fn test_subkey_deterministic() {
+        let master = [7u8; 32];
+        let salt = [1u8; 16];
+        let k1 = subkey(&master, &salt, b"test info").unwrap();
+        let k2 = subkey(&master, &salt, b"test info").unwrap();
+        assert_eq!(*k1, *k2);
+    }
+
+    #[test]
+    fn test_seal_open_roundtrip() {
+        let key = [9u8; 32];
+        let plaintext = b"hola mundo";
+        let sealed = seal(&key, plaintext).unwrap();
+        let opened = open(&key, &sealed).unwrap();
+        assert_eq!(opened, plaintext);
+    }
+
+    #[test]
+    fn test_seal_open_wrong_key_fails() {
+        let key1 = [9u8; 32];
+        let key2 = [8u8; 32];
+        let sealed = seal(&key1, b"hola mundo").unwrap();
+        assert!(open(&key2, &sealed).is_err());
+    }
+
+    #[test]
+    fn test_seal_open_tampered_fails() {
+        let key = [9u8; 32];
+        let mut sealed = seal(&key, b"hola mundo").unwrap();
+        sealed[15] ^= 1;
+        assert!(open(&key, &sealed).is_err());
+    }
+
+    #[test]
+    fn test_validate_safe_name() {
+        assert!(validate_safe_name("a.txt").is_ok());
+        assert!(validate_safe_name("dir/sub/a.txt").is_ok());
+        assert!(validate_safe_name("").is_err());
+        assert!(validate_safe_name("../x").is_err());
+        assert!(validate_safe_name("a/../../x").is_err());
+        assert!(validate_safe_name("./x").is_err());
+        assert!(validate_safe_name("/etc/passwd").is_err());
+    }
+
+    #[test]
+    #[serial]
+    fn test_encrypt_decrypt_empty_file() {
+        roundtrip(b"");
+    }
+
+    #[test]
+    #[serial]
+    fn test_encrypt_decrypt_exact_chunk() {
+        roundtrip(&vec![0xABu8; CHUNK]);
+    }
+
+    #[test]
+    #[serial]
+    fn test_encrypt_decrypt_chunk_plus_one() {
+        roundtrip(&vec![0x5Au8; CHUNK + 1]);
+    }
+
+    #[test]
+    #[serial]
+    fn test_encrypt_decrypt_multiple_chunks() {
+        roundtrip(&vec![0xCDu8; CHUNK * 3 + CHUNK / 2]);
+    }
+
+    #[test]
+    #[serial]
+    fn test_full_vault_workflow() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+
+        cmd_init(&vault_dir, &config, false).unwrap();
+
+        let f1 = create_test_file(tmp.path(), "file1.txt", b"contenido archivo 1");
+        let f2 = create_test_file(tmp.path(), "file2.txt", b"contenido archivo 2 mas largo");
+        cmd_add(&vault_dir, &[f1, f2], false, &config, false).unwrap();
+
+        {
+            let v = Vault::open_with_password(&vault_dir, "testpassword123456").unwrap();
+            assert_eq!(v.index.entries.len(), 2);
+        }
+
+        let out_dir = tmp.path().join("out");
+        cmd_get(&vault_dir, "file1.txt", &out_dir, false, &config, false).unwrap();
+        assert_eq!(
+            fs::read(out_dir.join("file1.txt")).unwrap(),
+            b"contenido archivo 1"
+        );
+
+        cmd_rm(&vault_dir, "file1.txt", &config, false).unwrap();
+        let v = Vault::open_with_password(&vault_dir, "testpassword123456").unwrap();
+        assert_eq!(v.index.entries.len(), 1);
+    }
+
+    #[test]
+    #[serial]
+    fn test_password_change() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+
+        cmd_init(&vault_dir, &config, false).unwrap();
+
+        let f1 = create_test_file(tmp.path(), "file1.txt", b"datos importantes");
+        cmd_add(&vault_dir, &[f1], false, &config, false).unwrap();
+
+        // La contraseña antigua está en caché; la nueva se toma de la variable de entorno
+        VAULT_PASSWORD
+            .lock()
+            .unwrap()
+            .replace(Zeroizing::new("testpassword123456".to_string()));
+        env::set_var("BOVEDA_PASSWORD", "nuevapassword123456");
+        cmd_passwd(&vault_dir, &config, false).unwrap();
+
+        // La contraseña antigua ya no abre la bóveda
+        assert!(Vault::open_with_password(&vault_dir, "testpassword123456").is_err());
+
+        // La nueva sí, y los datos siguen intactos
+        VAULT_PASSWORD.lock().unwrap().take();
+        env::set_var("BOVEDA_PASSWORD", "nuevapassword123456");
+        let out_dir = tmp.path().join("out");
+        cmd_get(&vault_dir, "file1.txt", &out_dir, false, &config, false).unwrap();
+        assert_eq!(
+            fs::read(out_dir.join("file1.txt")).unwrap(),
+            b"datos importantes"
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn test_wrong_password_fails() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+
+        cmd_init(&vault_dir, &config, false).unwrap();
+
+        let f1 = create_test_file(tmp.path(), "file1.txt", b"secreto");
+        cmd_add(&vault_dir, &[f1], false, &config, false).unwrap();
+
+        VAULT_PASSWORD.lock().unwrap().take();
+        env::set_var("BOVEDA_PASSWORD", "passwordincorrecto123");
+        assert!(Vault::open_with_password(&vault_dir, "passwordincorrecto123").is_err());
+    }
+
+    #[test]
+    #[serial]
+    fn test_tampered_blob_detected() {
+        let (tmp, vault_dir, _pass, _config) = setup_test_vault();
+        let v = make_vault(&vault_dir);
+
+        let f1 = create_test_file(tmp.path(), "file1.txt", b"datos secretos");
+        let mut id = [0u8; 16];
+        OsRng.fill_bytes(&mut id);
+        let blob = format!("{}.blob", hex::encode(id));
+        encrypt_file_with_progress(&v.key, &f1, &vault_dir.join(&blob), None).unwrap();
+
+        // Cabecera = 48 bytes; el byte 60 cae dentro del texto cifrado
+        let mut blob_data = fs::read(vault_dir.join(&blob)).unwrap();
+        assert!(blob_data.len() > 60);
+        blob_data[60] ^= 0xFF;
+        fs::write(vault_dir.join(&blob), blob_data).unwrap();
+
+        let dst = tmp.path().join("out.txt");
+        assert!(decrypt_file(&v.key, &vault_dir.join(&blob), &dst, None).is_err());
+        // No debe quedar ningún archivo (ni parcial) con datos sin verificar
+        assert!(!dst.exists());
+        assert!(!tmp.path().join("out.txt.part").exists());
+    }
+
+    #[test]
+    #[serial]
+    fn test_truncated_blob_detected() {
+        let (tmp, vault_dir, _pass, _config) = setup_test_vault();
+        let v = make_vault(&vault_dir);
+
+        // 3 trozos: al quitar el último, el penúltimo no está marcado como "último"
+        let content = vec![0x11u8; CHUNK * 3];
+        let f1 = create_test_file(tmp.path(), "big.bin", &content);
+        let blob = vault_dir.join("t.blob");
+        encrypt_file_with_progress(&v.key, &f1, &blob, None).unwrap();
+
+        let data = fs::read(&blob).unwrap();
+        let frame = 4 + CHUNK + 16;
+        // Cabecera (48) + 2 trozos completos: se corta justo en el límite de un trozo
+        fs::write(&blob, &data[..48 + 2 * frame]).unwrap();
+
+        let dst = tmp.path().join("out.bin");
+        assert!(decrypt_file(&v.key, &blob, &dst, None).is_err());
+        assert!(!dst.exists());
+    }
+
+    #[test]
+    #[serial]
+    fn test_verify_command() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+
+        cmd_init(&vault_dir, &config, false).unwrap();
+
+        let f1 = create_test_file(tmp.path(), "file1.txt", b"verificar esto");
+        let f2 = create_test_file(tmp.path(), "file2.txt", b"y esto tambien");
+        cmd_add(&vault_dir, &[f1, f2], false, &config, false).unwrap();
+
+        cmd_verify(&vault_dir, &config).unwrap();
+    }
+
+    #[test]
+    #[serial]
+    fn test_verify_detects_tampering() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+
+        let f1 = create_test_file(tmp.path(), "f.txt", b"contenido a proteger");
+        cmd_add(&vault_dir, &[f1], false, &config, false).unwrap();
+
+        let blob = {
+            let v = Vault::open_with_password(&vault_dir, "testpassword123456").unwrap();
+            v.index.entries[0].blob.clone()
+        };
+        let p = vault_dir.join(&blob);
+        let mut data = fs::read(&p).unwrap();
+        let last = data.len() - 1;
+        data[last] ^= 0x01; // un solo bit en la etiqueta de autenticación
+        fs::write(&p, data).unwrap();
+
+        assert!(cmd_verify(&vault_dir, &config).is_err());
+    }
+
+    #[test]
+    #[serial]
+    fn test_init_twice_fails() {
+        let (_tmp, vault_dir, _pass, config) = setup_test_vault();
+
+        cmd_init(&vault_dir, &config, false).unwrap();
+        assert!(cmd_init(&vault_dir, &config, false).is_err());
+    }
+
+    #[test]
+    #[serial]
+    fn test_add_nonexistent_fails() {
+        let (_tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+
+        let result = cmd_add(
+            &vault_dir,
+            &[PathBuf::from("noexiste.txt")],
+            false,
+            &config,
+            false,
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    #[serial]
+    fn test_get_nonexistent_fails() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+
+        let out_dir = tmp.path().join("out");
+        let result = cmd_get(&vault_dir, "noexiste.txt", &out_dir, false, &config, false);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    #[serial]
+    fn test_rm_nonexistent_fails() {
+        let (_tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+
+        assert!(cmd_rm(&vault_dir, "noexiste.txt", &config, false).is_err());
+    }
+
+    #[test]
+    #[serial]
+    fn test_short_password_rejected() {
+        let (_tmp, vault_dir, _pass, config) = setup_test_vault();
+        VAULT_PASSWORD.lock().unwrap().take();
+        env::set_var("BOVEDA_PASSWORD", "corta");
+
+        assert!(cmd_init(&vault_dir, &config, false).is_err());
+    }
+
+    #[test]
+    fn test_lockout_delay_secs_basic() {
+        assert_eq!(lockout_delay_secs(1), 1);
+        assert_eq!(lockout_delay_secs(2), 2);
+        assert_eq!(lockout_delay_secs(3), 4);
+        assert_eq!(lockout_delay_secs(4), 8);
+        assert_eq!(lockout_delay_secs(5), 16);
+        assert_eq!(lockout_delay_secs(6), 32);
+        // 2^6 = 64, con tope en 60
+        assert_eq!(lockout_delay_secs(7), 60);
+        assert_eq!(lockout_delay_secs(1000), 60);
+        assert_eq!(lockout_delay_secs(u32::MAX), 60);
+    }
+
+    #[test]
+    fn test_lockout_delay_secs_monotonic() {
+        let mut prev = 0u64;
+        for i in 1..=20 {
+            let d = lockout_delay_secs(i);
+            assert!(d >= prev, "delay({i}) = {d} < {prev}");
+            prev = d;
+        }
+        for i in 7..=100 {
+            assert_eq!(lockout_delay_secs(i), 60, "delay({i}) should be 60");
+        }
+    }
+
+    #[test]
+    fn test_rate_limit_reset_on_success() {
+        let store = SessionStore::new();
+        let key = "local";
+
+        for _ in 0..5 {
+            store.record_failed_attempt(key);
+        }
+        assert!(
+            store.check_rate_limit(key).is_some(),
+            "debería estar limitado tras 5 fallos"
+        );
+
+        store.clear_failed_attempts(key);
+        assert!(
+            store.check_rate_limit(key).is_none(),
+            "no debería estar limitado tras un acierto"
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn test_add_directory_recursive() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+
+        // Estructura de carpetas FUERA de la bóveda
+        let src_dir = tmp.path().join("source_files");
+        let subdir = src_dir.join("subdir");
+        fs::create_dir_all(&subdir).unwrap();
+        create_test_file(&src_dir, "root.txt", b"en raiz");
+        create_test_file(&subdir, "nested.txt", b"anidado");
+        let subsub = subdir.join("deep");
+        fs::create_dir_all(&subsub).unwrap();
+        create_test_file(&subsub, "deep.txt", b"profundo");
+
+        // Sin -r debe fallar
+        let result = cmd_add(
+            &vault_dir,
+            std::slice::from_ref(&src_dir),
+            false,
+            &config,
+            false,
+        );
+        assert!(result.is_err());
+
+        // Con -r
+        cmd_add(&vault_dir, &[src_dir], true, &config, false).unwrap();
+
+        let v = Vault::open_with_password(&vault_dir, "testpassword123456").unwrap();
+        assert_eq!(v.index.entries.len(), 3);
+
+        // Las rutas relativas se conservan al extraer
+        drop(v);
+        let out_dir = tmp.path().join("out_tree");
+        cmd_get(&vault_dir, "all", &out_dir, true, &config, false).unwrap();
+        assert_eq!(fs::read(out_dir.join("root.txt")).unwrap(), b"en raiz");
+        assert_eq!(
+            fs::read(out_dir.join("subdir/nested.txt")).unwrap(),
+            b"anidado"
+        );
+        assert_eq!(
+            fs::read(out_dir.join("subdir/deep/deep.txt")).unwrap(),
+            b"profundo"
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn test_get_all() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+
+        let f1 = create_test_file(tmp.path(), "a.txt", b"uno");
+        let f2 = create_test_file(tmp.path(), "b.txt", b"dos");
+        cmd_add(&vault_dir, &[f1, f2], false, &config, false).unwrap();
+
+        let out_dir = tmp.path().join("out_all");
+        cmd_get(&vault_dir, "all", &out_dir, true, &config, false).unwrap();
+
+        assert_eq!(fs::read(out_dir.join("a.txt")).unwrap(), b"uno");
+        assert_eq!(fs::read(out_dir.join("b.txt")).unwrap(), b"dos");
+    }
+
+    #[test]
+    #[serial]
+    fn test_overwrite_protection_on_get() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+
+        let f1 = create_test_file(tmp.path(), "file.txt", b"original");
+        cmd_add(&vault_dir, &[f1], false, &config, false).unwrap();
+
+        let out_dir = tmp.path().join("out");
+        fs::create_dir_all(&out_dir).unwrap();
+        fs::write(out_dir.join("file.txt"), b"existente").unwrap();
+
+        let result = cmd_get(&vault_dir, "file.txt", &out_dir, false, &config, false);
+        assert!(result.is_err());
+        // El archivo existente no se ha tocado
+        assert_eq!(fs::read(out_dir.join("file.txt")).unwrap(), b"existente");
+    }
+
+    /// Configuración sin interacción para los tests del nuevo núcleo.
+    fn test_config() -> Config {
+        Config {
+            interactive: Some(false),
+            show_progress: Some(false),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn test_init_add_get_rm_verify_without_console() {
+        let tmp = tempdir().unwrap();
+        let vault_dir = tmp.path().join("vault");
+        let config = test_config();
+        let password = "ClaveSecreta123456";
+
+        // Crear sin rpassword ni stdin
+        init_with_password(&vault_dir, password, &config, false).unwrap();
+        let key = read_vault_key(&vault_dir, password).unwrap();
+
+        let f1 = create_test_file(tmp.path(), "file1.txt", b"contenido archivo 1");
+        add_with_key(&vault_dir, &[f1], false, &key, &config, false, None).unwrap();
+
+        let out_dir = tmp.path().join("out");
+        get_with_key(
+            &vault_dir,
+            "file1.txt",
+            &out_dir,
+            false,
+            &key,
+            &config,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(out_dir.join("file1.txt")).unwrap(),
+            b"contenido archivo 1"
+        );
+
+        verify_with_key(&vault_dir, &key, &config, None).unwrap();
+
+        rm_with_key(&vault_dir, "file1.txt", &key, &config, false).unwrap();
+        let v = Vault::open_with_key(&vault_dir, &key).unwrap();
+        assert_eq!(v.index.entries.len(), 0);
+    }
+
+    #[test]
+    #[serial]
+    fn test_passwd_with_password() {
+        let tmp = tempdir().unwrap();
+        let vault_dir = tmp.path().join("vault");
+        let config = test_config();
+        init_with_password(&vault_dir, "clavevieja123456", &config, false).unwrap();
+
+        let f1 = create_test_file(tmp.path(), "file1.txt", b"datos");
+        let key = read_vault_key(&vault_dir, "clavevieja123456").unwrap();
+        add_with_key(&vault_dir, &[f1], false, &key, &config, false, None).unwrap();
+
+        passwd_with_password(
+            &vault_dir,
+            "clavevieja123456",
+            "clavenueva123456",
+            &config,
+            false,
+        )
+        .unwrap();
+        assert!(read_vault_key(&vault_dir, "clavevieja123456").is_err());
+
+        let new_key = read_vault_key(&vault_dir, "clavenueva123456").unwrap();
+        let out_dir = tmp.path().join("out");
+        get_with_key(
+            &vault_dir,
+            "file1.txt",
+            &out_dir,
+            false,
+            &new_key,
+            &config,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(fs::read(out_dir.join("file1.txt")).unwrap(), b"datos");
+    }
+
+    #[test]
+    fn test_auto_lock_default_delay() {
+        assert_eq!(AUTO_LOCK_DEFAULT_SECS, 600);
+        let al = AutoLock::new(0);
+        assert!(!al.is_enabled());
+    }
+
+    #[test]
+    fn test_auto_lock_no_bloquea_a_599() {
+        let ahora = Arc::new(Mutex::new(Instant::now()));
+        let ahora_c = ahora.clone();
+        let al = AutoLock::with_clock(600, move || *ahora_c.lock().unwrap());
+        assert!(!al.should_lock());
+        *ahora.lock().unwrap() += Duration::from_secs(599);
+        assert!(!al.should_lock(), "a los 599 s no debe bloquear");
+    }
+
+    #[test]
+    fn test_auto_lock_bloquea_a_600() {
+        let ahora = Arc::new(Mutex::new(Instant::now()));
+        let ahora_c = ahora.clone();
+        let al = AutoLock::with_clock(600, move || *ahora_c.lock().unwrap());
+        assert!(!al.should_lock());
+        *ahora.lock().unwrap() += Duration::from_secs(600);
+        assert!(al.should_lock(), "a los 600 s debe bloquear");
+    }
+
+    #[test]
+    fn test_auto_lock_actividad_reinicia_contador() {
+        let ahora = Arc::new(Mutex::new(Instant::now()));
+        let ahora_c = ahora.clone();
+        let mut al = AutoLock::with_clock(600, move || *ahora_c.lock().unwrap());
+        *ahora.lock().unwrap() += Duration::from_secs(600);
+        assert!(al.should_lock());
+
+        al.record_activity();
+        assert!(!al.should_lock(), "la actividad reinicia el contador");
+
+        *ahora.lock().unwrap() += Duration::from_secs(599);
+        assert!(!al.should_lock());
+    }
+
+    #[test]
+    fn test_list_downloads_lista_archivos_directos() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("a.txt"), b"hola").unwrap();
+        fs::write(tmp.path().join("b.txt"), b"mundo").unwrap();
+        fs::create_dir_all(tmp.path().join("subdir")).unwrap();
+        fs::write(tmp.path().join("subdir").join("nested.txt"), b"x").unwrap(); // no recursivo
+
+        let files = list_downloads(tmp.path()).unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].name, "a.txt");
+        assert_eq!(files[0].rel_path, "a.txt");
+        assert_eq!(files[0].size, 4);
+        assert_eq!(files[1].name, "b.txt");
+        assert_eq!(files[1].size, 5);
+    }
+
+    #[test]
+    fn test_remove_download_bloquea_traversal() {
+        let tmp = TempDir::new().unwrap();
+        assert!(remove_download(tmp.path(), "../x.txt").is_err());
+        assert!(remove_download(tmp.path(), "a/../../b.txt").is_err());
+        assert!(remove_download(tmp.path(), "/etc/passwd").is_err());
+    }
+
+    #[test]
+    fn test_remove_download_borra_dentro_de_la_carpeta() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("a.txt"), b"hola").unwrap();
+        remove_download(tmp.path(), "a.txt").unwrap();
+        assert!(!tmp.path().join("a.txt").exists());
+    }
+}
