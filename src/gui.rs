@@ -5,8 +5,8 @@
 
 use crate::core::{
     add_with_key, get_with_key, init_with_password, list_downloads, lockout_delay_secs, open_file,
-    read_vault_key, remove_download, rm_with_key, show_in_folder, validate_safe_name, AutoLock,
-    Config, DownloadFile, Entry, Vault, MIN_PASS_LEN,
+    passwd_with_password, read_vault_key, remove_download, rm_with_key, show_in_folder,
+    validate_safe_name, AutoLock, Config, DownloadFile, Entry, Vault, MIN_PASS_LEN,
 };
 use crate::paths::{downloads_boveda_dir, ensure_blocked_files_file, vault_dir_from};
 use anyhow::{bail, Result};
@@ -30,6 +30,8 @@ enum Screen {
     Main,
     /// Carpeta de descargas `Descargas_Boveda` junto al ejecutable.
     Downloads,
+    /// Cambio de contraseña maestra.
+    ChangePassword,
 }
 
 /// Resultado de una operación criptográfica en segundo plano.
@@ -99,6 +101,15 @@ struct BovedaApp {
 
     // Aviso si no se pudo crear ARCHIVOS_BLOQUEADOS.txt al arrancar.
     blocked_files_error: Option<String>,
+
+    // Cambio de contraseña (pantalla dedicada).
+    change_old_password: Zeroizing<String>,
+    change_new_password: Zeroizing<String>,
+    change_new_confirm: Zeroizing<String>,
+
+    // Auto-bloqueo ya disparó (bóveda bloqueada por inactividad): no reiniciar el
+    // temporizador hasta que el usuario desbloquee explícitamente.
+    auto_lock_blocked: bool,
 }
 
 impl Default for BovedaApp {
@@ -125,6 +136,10 @@ impl Default for BovedaApp {
             downloads: Vec::new(),
             selected_download: None,
             blocked_files_error: None,
+            change_old_password: Zeroizing::new(String::new()),
+            change_new_password: Zeroizing::new(String::new()),
+            change_new_confirm: Zeroizing::new(String::new()),
+            auto_lock_blocked: false,
         }
     }
 }
@@ -402,6 +417,7 @@ impl BovedaApp {
         self.password_confirm = Zeroizing::new(String::new());
         self.failed_attempts = 0;
         self.locked_until = None;
+        self.auto_lock_blocked = false;
         self.screen = Screen::Main;
         self.reload_files();
         self.clear_status();
@@ -666,12 +682,11 @@ impl BovedaApp {
     }
 
     fn do_change_password(&mut self) {
-        // Se reutiliza la pantalla de desbloqueo para pedir la contraseña actual;
-        // el cambio completo se implementa en una pantalla dedicada.
-        self.screen = Screen::Unlock;
-        self.password = Zeroizing::new(String::new());
-        self.password_confirm = Zeroizing::new(String::new());
-        self.set_status("Escribe la contraseña actual para cambiarla", false);
+        self.screen = Screen::ChangePassword;
+        self.change_old_password = Zeroizing::new(String::new());
+        self.change_new_password = Zeroizing::new(String::new());
+        self.change_new_confirm = Zeroizing::new(String::new());
+        self.clear_status();
     }
 
     /// Lista los archivos de `Descargas_Boveda`.
@@ -758,10 +773,14 @@ impl eframe::App for BovedaApp {
         self.poll_worker(ctx);
 
         // Actividad de usuario para el auto-bloqueo (cualquier evento de entrada).
+        // Si el auto-bloqueo ya disparó y bloqueó la bóveda, no se reinicia el
+        // temporizador hasta que el usuario desbloquee explícitamente.
         if let Some(al) = &mut self.auto_lock {
-            let has_input = ctx.input(|i| !i.raw.events.is_empty() || i.pointer.any_pressed());
-            if has_input {
-                al.record_activity();
+            if !self.auto_lock_blocked {
+                let has_input = ctx.input(|i| !i.raw.events.is_empty() || i.pointer.any_pressed());
+                if has_input {
+                    al.record_activity();
+                }
             }
         }
 
@@ -772,6 +791,7 @@ impl eframe::App for BovedaApp {
                 self.screen = Screen::Start;
                 self.files.clear();
                 self.selected_file = None;
+                self.auto_lock_blocked = true;
                 self.set_status("Bóveda bloqueada por inactividad", false);
             }
         }
@@ -832,16 +852,23 @@ impl eframe::App for BovedaApp {
             }
             Screen::Main => self.draw_main_screen(ui),
             Screen::Downloads => self.draw_downloads_screen(ui),
+            Screen::ChangePassword => self.draw_change_password_screen(ui),
         });
     }
 }
 
 impl BovedaApp {
-    /// Pantalla de descargas (`Descargas_Boveda` junto al ejecutable).
+    /// Pantalla de descargas propia de la bóveda (Descargas_Boveda junto al ejecutable).
+    /// No usa la carpeta de Descargas del usuario; solo lista y gestiona archivos dentro
+    /// de la carpeta propia, con filtrado contra path traversal.
     fn draw_downloads_screen(&mut self, ui: &mut egui::Ui) {
         ui.vertical(|ui| {
             ui.heading("Descargas de la bóveda");
-            ui.add_space(10.0);
+            ui.add_space(6.0);
+            ui.label(
+                "Carpeta propia: Descargas_Boveda (junto al ejecutable). No usa Descargas de Windows.",
+            );
+            ui.add_space(6.0);
 
             ui.horizontal(|ui| {
                 if ui.button("🔄 Actualizar").clicked() {
@@ -856,7 +883,7 @@ impl BovedaApp {
                 if ui.button("🗑️ Eliminar descarga").clicked() {
                     self.do_remove_download();
                 }
-                if ui.button("← Volver").clicked() {
+                if ui.button("← Volver a la bóveda").clicked() {
                     self.screen = Screen::Main;
                     self.selected_download = None;
                     self.clear_status();
@@ -881,25 +908,47 @@ impl BovedaApp {
                 } else {
                     egui::Grid::new("download_grid")
                         .striped(true)
+                        .min_col_width(120.0)
                         .show(ui, |ui| {
                             ui.strong("Nombre");
                             ui.strong("Tamaño");
                             ui.strong("Ruta relativa");
                             ui.strong("Seleccionar");
+                            ui.strong("Acciones");
                             ui.end_row();
 
-                            for dl in &self.downloads {
-                                let selected = self.selected_download.as_ref() == Some(&dl.name);
-                                ui.label(&dl.name);
-                                ui.label(format!("{} bytes", dl.size));
-                                ui.label(&dl.rel_path);
+                            // Clonamos los datos necesarios para no mantener self.downloads
+                            // tomado prestado mientras llamamos a métodos que toman &mut self.
+                            let rows: Vec<(String, u64, String)> = self.downloads
+                                .iter()
+                                .map(|dl| (dl.name.clone(), dl.size, dl.rel_path.clone()))
+                                .collect();
+                            for (name, size, rel_path) in &rows {
+                                let selected = self.selected_download.as_ref() == Some(name);
+                                ui.label(name);
+                                ui.label(format!("{} bytes", size));
+                                ui.label(rel_path);
                                 if ui.radio(selected, "").clicked() {
                                     if selected {
                                         self.selected_download = None;
                                     } else {
-                                        self.selected_download = Some(dl.name.clone());
+                                        self.selected_download = Some(name.clone());
                                     }
                                 }
+                                ui.horizontal(|ui| {
+                                    if ui.button("Abrir").clicked() {
+                                        self.selected_download = Some(name.clone());
+                                        self.do_open_download();
+                                    }
+                                    if ui.button("Carpeta").clicked() {
+                                        self.selected_download = Some(name.clone());
+                                        self.do_show_in_download();
+                                    }
+                                    if ui.button("Eliminar").clicked() {
+                                        self.selected_download = Some(name.clone());
+                                        self.do_remove_download();
+                                    }
+                                });
                                 ui.end_row();
                             }
                         });
@@ -919,6 +968,130 @@ impl BovedaApp {
                     egui::Color32::from_rgb(100, 255, 100)
                 };
                 ui.colored_label(color, &self.status_message);
+            }
+        });
+    }
+}
+
+impl BovedaApp {
+    /// Cambia la contraseña maestra (no recifra los datos: solo re-envuelve la clave de bóveda).
+    fn submit_change_password(&mut self) {
+        if self.change_new_password != self.change_new_confirm {
+            self.set_status("La nueva contraseña y su confirmación no coinciden", true);
+            return;
+        }
+        if self.change_new_password.chars().count() < MIN_PASS_LEN {
+            self.set_status(
+                &format!("Contraseña demasiado corta (mínimo {MIN_PASS_LEN} caracteres)"),
+                true,
+            );
+            return;
+        }
+        if self.change_old_password.is_empty() {
+            self.set_status("Escribe la contraseña actual", true);
+            return;
+        }
+
+        let vault_path = self.vault_path.clone();
+        let old_pass = self.change_old_password.clone();
+        let new_pass = self.change_new_password.clone();
+        let tx = self.worker.tx.clone();
+        self.loading = true;
+        self.progress = Some((0.0, "Cambiando contraseña...".to_string()));
+
+        thread::spawn(move || {
+            let result = (move || -> Result<String> {
+                // read_vault_key valida que la contraseña antigua es correcta.
+                let _key = read_vault_key(&vault_path, &old_pass)?;
+                passwd_with_password(&vault_path, &old_pass, &new_pass, &Config::default(), false)?;
+                Ok("Contraseña cambiada correctamente.".to_string())
+            })();
+            match result {
+                Ok(msg) => {
+                    let _ = tx.send(WorkerMsg::Done(OpResult::Success(msg)));
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerMsg::Done(OpResult::Error(format!("{e}"))));
+                }
+            }
+        });
+
+        self.change_old_password = Zeroizing::new(String::new());
+        self.change_new_password = Zeroizing::new(String::new());
+        self.change_new_confirm = Zeroizing::new(String::new());
+    }
+
+    /// Pantalla de cambio de contraseña maestra.
+    fn draw_change_password_screen(&mut self, ui: &mut egui::Ui) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(20.0);
+            ui.heading("Cambiar contraseña");
+            ui.add_space(20.0);
+
+            ui.label("Escribe la contraseña actual y la nueva.");
+            ui.add_space(10.0);
+
+            ui.horizontal(|ui| {
+                ui.label("Actual:");
+                let mut text = String::new();
+                text.push_str(&self.change_old_password);
+                let _response = ui.add(
+                    egui::TextEdit::singleline(&mut text)
+                        .password(true)
+                        .hint_text("••••••••"),
+                );
+                self.change_old_password = Zeroizing::new(text);
+            });
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.label("Nueva:");
+                let mut text = String::new();
+                text.push_str(&self.change_new_password);
+                let _response = ui.add(
+                    egui::TextEdit::singleline(&mut text)
+                        .password(true)
+                        .hint_text("••••••••"),
+                );
+                self.change_new_password = Zeroizing::new(text);
+            });
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.label("Confirmar:");
+                let mut text = String::new();
+                text.push_str(&self.change_new_confirm);
+                let _response = ui.add(
+                    egui::TextEdit::singleline(&mut text)
+                        .password(true)
+                        .hint_text("••••••••"),
+                );
+                self.change_new_confirm = Zeroizing::new(text);
+            });
+
+            ui.add_space(20.0);
+
+            if ui.button("Cambiar").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                self.submit_change_password();
+            }
+
+            if !self.status_message.is_empty() {
+                ui.add_space(10.0);
+                let color = if self.status_is_error {
+                    egui::Color32::from_rgb(255, 100, 100)
+                } else {
+                    egui::Color32::from_rgb(100, 255, 100)
+                };
+                ui.colored_label(color, &self.status_message);
+            }
+
+            ui.add_space(20.0);
+            if ui.button("← Volver").clicked() {
+                self.screen = Screen::Main;
+                self.change_old_password = Zeroizing::new(String::new());
+                self.change_new_password = Zeroizing::new(String::new());
+                self.change_new_confirm = Zeroizing::new(String::new());
+                self.clear_status();
             }
         });
     }

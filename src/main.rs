@@ -13,7 +13,7 @@ use anyhow::{bail, Context, Result};
 use clap::{ArgAction, CommandFactory, Parser, Subcommand};
 use std::{io, path::PathBuf};
 
-use crate::core::{get_vault_path, load_config, Config};
+use crate::core::{get_vault_path, load_config, Config, AUTO_LOCK_DEFAULT_SECS};
 use crate::gui::run_gui;
 
 #[derive(Parser)]
@@ -157,7 +157,7 @@ fn main() -> Result<()> {
     // Si se pide GUI o no hay subcomando, ejecutar la app de escritorio
     if cli.gui || cli.cmd.is_none() {
         let vault_path = get_vault_path(&cli.vault, &load_config());
-        return run_gui(Some(vault_path), 0);
+        return run_gui(Some(vault_path), AUTO_LOCK_DEFAULT_SECS);
     }
 
     let mut config = load_config();
