@@ -780,10 +780,20 @@ pub(crate) fn cmd_init(dir: &Path, config: &Config, dry_run: bool) -> Result<()>
     init_with_password(dir, &pass, config, dry_run)
 }
 
-/// Valida que un nombre de archivo no intente path traversal
+/// Valida que un nombre de archivo no intente path traversal ni use nombres
+/// reservados de Windows ni caracteres no seguros.
 pub(crate) fn validate_safe_name(name: &str) -> Result<()> {
     if name.is_empty() {
         bail!("Nombre de archivo vacío");
+    }
+    // ':' no es válido en nombres de archivo de Windows.
+    if name.contains(':') {
+        bail!("Carácter ':' no permitido en nombre de archivo: {name}");
+    }
+    // No aceptar nombres terminados en punto o espacio (Windows los ignora y
+    // pueden confundirse o eludir validaciones).
+    if name.ends_with('.') || name.ends_with(' ') {
+        bail!("Nombre de archivo no puede terminar en punto o espacio: {name}");
     }
     let path = Path::new(name);
     if path.is_absolute() {
@@ -796,10 +806,45 @@ pub(crate) fn validate_safe_name(name: &str) -> Result<()> {
             std::path::Component::RootDir | std::path::Component::Prefix(_) => {
                 bail!("Ruta absoluta o con unidad no permitida en nombre: {name}")
             }
-            std::path::Component::Normal(_) => {}
+            std::path::Component::Normal(comp) => {
+                if is_windows_reserved_name(&comp.to_string_lossy()) {
+                    bail!("Nombre reservado de Windows no permitido: {name}");
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// Devuelve `true` si `name` es un nombre reservado de Windows (CON, PRN, AUX,
+/// NUL, COM1..COM9, LPT1..LPT9), con o sin extensión (p. ej. `CON.txt`).
+fn is_windows_reserved_name(name: &str) -> bool {
+    let base = name.split('.').next().unwrap_or(name).to_uppercase();
+    matches!(
+        base.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
 }
 
 /// Recopila archivos preservando rutas relativas al directorio base
@@ -1642,6 +1687,24 @@ mod tests {
         assert!(validate_safe_name("a/../../x").is_err());
         assert!(validate_safe_name("./x").is_err());
         assert!(validate_safe_name("/etc/passwd").is_err());
+        // Caracteres no seguros
+        assert!(validate_safe_name("a:b.txt").is_err());
+        // Nombres terminados en punto o espacio
+        assert!(validate_safe_name("file.").is_err());
+        assert!(validate_safe_name("file ").is_err());
+        // Nombres reservados de Windows (con y sin extensión)
+        assert!(validate_safe_name("CON").is_err());
+        assert!(validate_safe_name("NUL").is_err());
+        assert!(validate_safe_name("PRN").is_err());
+        assert!(validate_safe_name("AUX").is_err());
+        assert!(validate_safe_name("COM1").is_err());
+        assert!(validate_safe_name("COM9").is_err());
+        assert!(validate_safe_name("LPT1").is_err());
+        assert!(validate_safe_name("LPT9").is_err());
+        assert!(validate_safe_name("CON.txt").is_err());
+        assert!(validate_safe_name("nul.log").is_err());
+        // En una ruta, un componente reservado también falla
+        assert!(validate_safe_name("sub/CON/x.txt").is_err());
     }
 
     #[test]
