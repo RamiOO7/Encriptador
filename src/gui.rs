@@ -1,0 +1,665 @@
+//! Interfaz gráfica de escritorio con eframe + egui + rfd.
+//! Reemplaza la interfaz web (axum) por una app de escritorio nativa.
+//! Usa las funciones `*_with_key` de `core` (reciben la clave derivada),
+//! nunca `rpassword`/stdin y nunca mantiene la contraseña en `String` plano persistente.
+
+use crate::core::{
+    add_with_key, get_with_key, init_with_password, read_vault_key, rm_with_key, Config, Entry,
+    Vault, MIN_PASS_LEN,
+};
+use crate::paths::vault_dir_from;
+use anyhow::{bail, Result};
+use eframe::egui;
+use rfd::FileDialog;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::thread;
+use zeroize::Zeroizing;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Screen {
+    /// No hay bóveda aún: crear o abrir existente.
+    Start,
+    /// Creando bóveda nueva: escribir contraseña maestra.
+    Create,
+    /// Desbloqueando bóveda existente: escribir contraseña.
+    Unlock,
+    /// Bóveda desbloqueada: listar y gestionar archivos.
+    Main,
+}
+
+/// Resultado de una operación criptográfica en segundo plano.
+enum OpResult {
+    Success(String),
+    Error(String),
+    VaultListed(Vec<Entry>),
+}
+
+/// Mensaje enviado desde el hilo de trabajo al hilo de la GUI.
+enum WorkerMsg {
+    /// Progreso de una operación larga (fracción 0.0 ..= 1.0 y mensaje).
+    Progress(f32, String),
+    Done(OpResult),
+}
+
+/// Estado compartido entre el hilo de la GUI y los hilos de trabajo.
+struct WorkerState {
+    tx: mpsc::Sender<WorkerMsg>,
+    rx: mpsc::Receiver<WorkerMsg>,
+}
+
+impl WorkerState {
+    fn new() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self { tx, rx }
+    }
+
+    fn try_recv(&self) -> Option<WorkerMsg> {
+        self.rx.try_recv().ok()
+    }
+}
+
+/// App de escritorio.
+struct BovedaApp {
+    screen: Screen,
+    vault_path: PathBuf,
+    /// Clave de bóveda (solo cuando está desbloqueada). Zeroizing la borra al soltarla.
+    vault_key: Option<Zeroizing<[u8; 32]>>,
+    files: Vec<Entry>,
+    worker: WorkerState,
+
+    // Formularios de contraseña (Zeroizing: no queda en String plano persistente).
+    password: Zeroizing<String>,
+    password_confirm: Zeroizing<String>,
+    password_visible: bool,
+
+    // Estado de la UI
+    status_message: String,
+    status_is_error: bool,
+    loading: bool,
+    progress: Option<(f32, String)>,
+    selected_file: Option<String>,
+    new_file_path: Option<PathBuf>,
+    extract_dir: Option<PathBuf>,
+}
+
+impl Default for BovedaApp {
+    fn default() -> Self {
+        Self {
+            screen: Screen::Start,
+            vault_path: vault_dir_from(None),
+            vault_key: None,
+            files: Vec::new(),
+            worker: WorkerState::new(),
+            password: Zeroizing::new(String::new()),
+            password_confirm: Zeroizing::new(String::new()),
+            password_visible: false,
+            status_message: String::new(),
+            status_is_error: false,
+            loading: false,
+            progress: None,
+            selected_file: None,
+            new_file_path: None,
+            extract_dir: None,
+        }
+    }
+}
+
+impl BovedaApp {
+    fn set_status(&mut self, msg: &str, is_error: bool) {
+        self.status_message = msg.to_string();
+        self.status_is_error = is_error;
+    }
+
+    fn clear_status(&mut self) {
+        self.status_message.clear();
+        self.status_is_error = false;
+    }
+
+    /// Comprueba si hay mensajes del hilo de trabajo.
+    fn poll_worker(&mut self, ctx: &egui::Context) {
+        while let Some(msg) = self.worker.try_recv() {
+            match msg {
+                WorkerMsg::Progress(frac, text) => {
+                    self.progress = Some((frac, text));
+                    ctx.request_repaint();
+                }
+                WorkerMsg::Done(OpResult::Success(text)) => {
+                    self.set_status(&text, false);
+                    self.loading = false;
+                    self.progress = None;
+                }
+                WorkerMsg::Done(OpResult::Error(text)) => {
+                    self.set_status(&text, true);
+                    self.loading = false;
+                    self.progress = None;
+                }
+                WorkerMsg::Done(OpResult::VaultListed(entries)) => {
+                    self.files = entries;
+                    self.loading = false;
+                    self.progress = None;
+                }
+            }
+        }
+    }
+
+    /// Recarga la lista de archivos de la bóveda usando la clave derivada.
+    fn reload_files(&mut self) {
+        if let Some(key_ref) = &self.vault_key {
+            let vault_path = self.vault_path.clone();
+            let key = Zeroizing::new(key_ref.clone());
+            let tx = self.worker.tx.clone();
+            thread::spawn(move || {
+                let result = (move || -> Result<Vec<Entry>> {
+                    let v = Vault::open_with_key(&vault_path, &key)?;
+                    Ok(v.index.entries.clone())
+                })();
+                match result {
+                    Ok(entries) => {
+                        let _ = tx.send(WorkerMsg::Done(OpResult::VaultListed(entries)));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(WorkerMsg::Done(OpResult::Error(format!("{e}"))));
+                    }
+                }
+            });
+        }
+    }
+
+    fn draw_start_screen(&mut self, ui: &mut egui::Ui) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(40.0);
+            ui.heading("Bóveda Cifrada");
+            ui.add_space(20.0);
+            ui.label("Gestor de archivos cifrados con contraseña maestra");
+            ui.add_space(40.0);
+
+            if ui.button("Crear bóveda nueva").clicked() {
+                self.screen = Screen::Create;
+                self.password = Zeroizing::new(String::new());
+                self.password_confirm = Zeroizing::new(String::new());
+                self.clear_status();
+            }
+            ui.add_space(10.0);
+            if ui.button("Abrir bóveda existente").clicked() {
+                self.screen = Screen::Unlock;
+                self.password = Zeroizing::new(String::new());
+                self.clear_status();
+            }
+
+            if !self.status_message.is_empty() {
+                ui.add_space(10.0);
+                let color = if self.status_is_error {
+                    egui::Color32::from_rgb(255, 100, 100)
+                } else {
+                    egui::Color32::from_rgb(100, 255, 100)
+                };
+                ui.colored_label(color, &self.status_message);
+            }
+
+            ui.add_space(20.0);
+            ui.label(format!(
+                "Carpeta de datos: {}",
+                self.vault_path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+            ));
+        });
+    }
+
+    fn draw_password_form(
+        &mut self,
+        ui: &mut egui::Ui,
+        title: &str,
+        hint: &str,
+        confirm: bool,
+        on_submit: &mut dyn FnMut(&mut Self),
+    ) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(20.0);
+            ui.heading(title);
+            ui.add_space(20.0);
+
+            ui.label(hint);
+            ui.add_space(10.0);
+
+            ui.horizontal(|ui| {
+                ui.label("Contraseña:");
+                let mut text = String::new();
+                text.push_str(&self.password);
+                let text_edit = if self.password_visible {
+                    egui::TextEdit::singleline(&mut text).hint_text("Escribe la contraseña maestra")
+                } else {
+                    egui::TextEdit::singleline(&mut text)
+                        .password(true)
+                        .hint_text("••••••••")
+                };
+                let response = ui.add(text_edit);
+                if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Tab)) {
+                    self.password_visible = !self.password_visible;
+                }
+                self.password = Zeroizing::new(text);
+            });
+
+            if confirm {
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.label("Confirmar:");
+                    let mut text = String::new();
+                    text.push_str(&self.password_confirm);
+                    let text_edit = if self.password_visible {
+                        egui::TextEdit::singleline(&mut text).hint_text("Repite la contraseña")
+                    } else {
+                        egui::TextEdit::singleline(&mut text)
+                            .password(true)
+                            .hint_text("••••••••")
+                    };
+                    let response = ui.add(text_edit);
+                    if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Tab)) {
+                        self.password_visible = !self.password_visible;
+                    }
+                    self.password_confirm = Zeroizing::new(text);
+                });
+            }
+
+            ui.add_space(20.0);
+
+            if ui.button("Aceptar").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                on_submit(self);
+            }
+
+            if !self.status_message.is_empty() {
+                ui.add_space(10.0);
+                let color = if self.status_is_error {
+                    egui::Color32::from_rgb(255, 100, 100)
+                } else {
+                    egui::Color32::from_rgb(100, 255, 100)
+                };
+                ui.colored_label(color, &self.status_message);
+            }
+
+            ui.add_space(20.0);
+            if ui.button("← Volver").clicked() {
+                self.screen = Screen::Start;
+                self.password = Zeroizing::new(String::new());
+                self.password_confirm = Zeroizing::new(String::new());
+                self.clear_status();
+            }
+        });
+    }
+
+    fn submit_create(&mut self) {
+        if self.password != self.password_confirm {
+            self.set_status("Las contraseñas no coinciden", true);
+            return;
+        }
+        if self.password.chars().count() < MIN_PASS_LEN {
+            self.set_status(
+                &format!("Contraseña demasiado corta (mínimo {MIN_PASS_LEN} caracteres)"),
+                true,
+            );
+            return;
+        }
+
+        let vault_path = self.vault_path.clone();
+        let password = self.password.clone();
+        let tx = self.worker.tx.clone();
+        self.loading = true;
+        self.progress = Some((0.0, "Creando bóveda...".to_string()));
+
+        thread::spawn(move || {
+            let result = (move || -> Result<String> {
+                let config = Config::default();
+                init_with_password(&vault_path, &password, &config, false)?;
+                Ok(format!(
+                    "Bóveda creada en {}",
+                    vault_path.file_name().unwrap_or_default().to_string_lossy()
+                ))
+            })();
+            match result {
+                Ok(msg) => {
+                    let _ = tx.send(WorkerMsg::Done(OpResult::Success(msg)));
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerMsg::Done(OpResult::Error(format!("{e}"))));
+                }
+            }
+        });
+
+        self.password = Zeroizing::new(String::new());
+        self.password_confirm = Zeroizing::new(String::new());
+    }
+
+    /// Intenta desbloquear la bóveda con la contraseña actual.
+    /// La clave derivada se guarda en `vault_key` y la contraseña se borra de memoria.
+    fn try_unlock_sync(&mut self) -> Result<()> {
+        if self.password.is_empty() {
+            bail!("Escribe la contraseña");
+        }
+        let key = read_vault_key(&self.vault_path, &self.password)?;
+        self.vault_key = Some(key);
+        self.password = Zeroizing::new(String::new());
+        self.password_confirm = Zeroizing::new(String::new());
+        self.screen = Screen::Main;
+        self.reload_files();
+        self.clear_status();
+        Ok(())
+    }
+
+    fn draw_main_screen(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui.button("🔒 Bloquear").clicked() {
+                self.vault_key = None;
+                self.screen = Screen::Start;
+                self.files.clear();
+                self.selected_file = None;
+                self.clear_status();
+            }
+            ui.label(format!(
+                "Bóveda: {}",
+                self.vault_path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+            ));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.loading {
+                    if let Some((frac, msg)) = &self.progress {
+                        ui.add(egui::ProgressBar::new(*frac).text(msg.clone()));
+                    } else {
+                        ui.spinner();
+                    }
+                }
+                if !self.status_message.is_empty() {
+                    let color = if self.status_is_error {
+                        egui::Color32::from_rgb(255, 100, 100)
+                    } else {
+                        egui::Color32::from_rgb(100, 255, 100)
+                    };
+                    ui.colored_label(color, &self.status_message);
+                }
+            });
+        });
+
+        ui.add_space(10.0);
+        ui.separator();
+        ui.add_space(10.0);
+
+        // Barra de herramientas
+        ui.horizontal(|ui| {
+            if ui.button("➕ Añadir archivos").clicked() {
+                if let Some(path) = FileDialog::new().pick_file() {
+                    self.new_file_path = Some(path);
+                    self.do_add_file();
+                }
+            }
+            if ui.button("📁 Añadir carpeta").clicked() {
+                if let Some(path) = FileDialog::new().pick_folder() {
+                    self.new_file_path = Some(path);
+                    self.do_add_folder();
+                }
+            }
+            if ui.button("⬇️ Extraer seleccionado").clicked() {
+                if let Some(name) = &self.selected_file {
+                    if let Some(dir) = FileDialog::new().pick_folder() {
+                        self.extract_dir = Some(dir);
+                        self.do_extract(name.clone());
+                    }
+                } else {
+                    self.set_status("Selecciona un archivo de la lista", true);
+                }
+            }
+            if ui.button("🗑️ Eliminar seleccionado").clicked() {
+                if let Some(name) = &self.selected_file {
+                    self.do_remove(name.clone());
+                } else {
+                    self.set_status("Selecciona un archivo de la lista", true);
+                }
+            }
+            if ui.button("🔑 Cambiar contraseña").clicked() {
+                self.do_change_password();
+            }
+            if ui.button("🔄 Actualizar lista").clicked() {
+                self.reload_files();
+            }
+        });
+
+        ui.add_space(10.0);
+        ui.separator();
+        ui.add_space(10.0);
+
+        // Tabla de archivos
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.heading("Archivos en la bóveda");
+            ui.add_space(10.0);
+
+            if self.files.is_empty() {
+                ui.label("No hay archivos. Añade archivos con el botón de arriba.");
+            } else {
+                egui::Grid::new("file_grid").striped(true).show(ui, |ui| {
+                    ui.strong("Nombre");
+                    ui.strong("Tamaño");
+                    ui.strong("Seleccionar");
+                    ui.end_row();
+
+                    for entry in &self.files {
+                        let selected = self.selected_file.as_ref() == Some(&entry.name);
+                        ui.label(&entry.name);
+                        ui.label(format!("{} bytes", entry.size));
+                        if ui.radio(selected, "").clicked() {
+                            if selected {
+                                self.selected_file = None;
+                            } else {
+                                self.selected_file = Some(entry.name.clone());
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+            }
+        });
+    }
+
+    fn start_add(&mut self, paths: Vec<PathBuf>, recursive: bool) {
+        let Some(key_ref) = self.vault_key.as_ref() else {
+            return;
+        };
+        let key = Zeroizing::new(key_ref.clone());
+        let vault_path = self.vault_path.clone();
+        let tx = self.worker.tx.clone();
+        let tx_progress = tx.clone();
+        self.loading = true;
+        self.progress = Some((0.0, "Iniciando...".to_string()));
+
+        thread::spawn(move || {
+            let result = (move || -> Result<Vec<Entry>> {
+                let config = Config::default();
+                add_with_key(
+                    &vault_path,
+                    &paths,
+                    recursive,
+                    &key,
+                    &config,
+                    false,
+                    Some(&mut |frac, msg| {
+                        let _ = tx_progress.send(WorkerMsg::Progress(frac, msg.to_string()));
+                    }),
+                )?;
+                // Vuelve a listar tras añadir para mostrar el nuevo archivo.
+                let v = Vault::open_with_key(&vault_path, &key)?;
+                Ok(v.index.entries.clone())
+            })();
+            match result {
+                Ok(entries) => {
+                    let _ = tx.send(WorkerMsg::Done(OpResult::Success(
+                        "Archivo(s) añadido(s) correctamente.".to_string(),
+                    )));
+                    let _ = tx.send(WorkerMsg::Done(OpResult::VaultListed(entries)));
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerMsg::Done(OpResult::Error(format!("{e}"))));
+                }
+            }
+        });
+    }
+
+    fn do_add_file(&mut self) {
+        let Some(path) = self.new_file_path.take() else {
+            return;
+        };
+        self.start_add(vec![path], false);
+    }
+
+    fn do_add_folder(&mut self) {
+        let Some(path) = self.new_file_path.take() else {
+            return;
+        };
+        self.start_add(vec![path], true);
+    }
+
+    fn do_extract(&mut self, name: String) {
+        let Some(extract_dir) = self.extract_dir.take() else {
+            return;
+        };
+        let Some(key_ref) = self.vault_key.as_ref() else {
+            return;
+        };
+        let key = Zeroizing::new(key_ref.clone());
+        let vault_path = self.vault_path.clone();
+        let tx = self.worker.tx.clone();
+        let tx_progress = tx.clone();
+        self.loading = true;
+        self.progress = Some((0.0, "Extrayendo...".to_string()));
+
+        thread::spawn(move || {
+            let result = (move || -> Result<String> {
+                let config = Config::default();
+                let out_path = extract_dir.join(&name);
+                get_with_key(
+                    &vault_path,
+                    &name,
+                    &out_path,
+                    false,
+                    &key,
+                    &config,
+                    false,
+                    Some(&mut |frac, msg| {
+                        let _ = tx_progress.send(WorkerMsg::Progress(frac, msg.to_string()));
+                    }),
+                )?;
+                Ok(format!(
+                    "Extraído a {}",
+                    out_path.file_name().unwrap_or_default().to_string_lossy()
+                ))
+            })();
+            match result {
+                Ok(msg) => {
+                    let _ = tx.send(WorkerMsg::Done(OpResult::Success(msg)));
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerMsg::Done(OpResult::Error(format!("{e}"))));
+                }
+            }
+        });
+    }
+
+    fn do_remove(&mut self, name: String) {
+        let Some(key_ref) = self.vault_key.as_ref() else {
+            return;
+        };
+        let key = Zeroizing::new(key_ref.clone());
+        let vault_path = self.vault_path.clone();
+        let tx = self.worker.tx.clone();
+        self.loading = true;
+        self.selected_file = None;
+
+        thread::spawn(move || {
+            let result = (move || -> Result<Vec<Entry>> {
+                let config = Config::default();
+                rm_with_key(&vault_path, &name, &key, &config, false)?;
+                let v = Vault::open_with_key(&vault_path, &key)?;
+                Ok(v.index.entries.clone())
+            })();
+            match result {
+                Ok(entries) => {
+                    let _ = tx.send(WorkerMsg::Done(OpResult::Success(
+                        "Archivo eliminado.".to_string(),
+                    )));
+                    let _ = tx.send(WorkerMsg::Done(OpResult::VaultListed(entries)));
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerMsg::Done(OpResult::Error(format!("{e}"))));
+                }
+            }
+        });
+    }
+
+    fn do_change_password(&mut self) {
+        // Se reutiliza la pantalla de desbloqueo para pedir la contraseña actual;
+        // el cambio completo se implementa en una pantalla dedicada.
+        self.screen = Screen::Unlock;
+        self.password = Zeroizing::new(String::new());
+        self.password_confirm = Zeroizing::new(String::new());
+        self.set_status("Escribe la contraseña actual para cambiarla", false);
+    }
+}
+
+impl eframe::App for BovedaApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_worker(ctx);
+
+        // Solicita repintado mientras hay una operación en curso (barra de progreso).
+        if self.loading {
+            ctx.request_repaint();
+        }
+
+        egui::CentralPanel::default().show(ctx, |ui| match self.screen {
+            Screen::Start => self.draw_start_screen(ui),
+            Screen::Create => {
+                let mut on_submit = |app: &mut BovedaApp| app.submit_create();
+                self.draw_password_form(
+                    ui,
+                    "Crear bóveda nueva",
+                    "Elige una contraseña maestra segura.",
+                    true,
+                    &mut on_submit,
+                );
+            }
+            Screen::Unlock => {
+                let mut on_submit = |app: &mut BovedaApp| {
+                    if let Err(e) = app.try_unlock_sync() {
+                        app.set_status(&format!("{e}"), true);
+                    }
+                };
+                self.draw_password_form(
+                    ui,
+                    "Desbloquear bóveda",
+                    "Escribe la contraseña maestra.",
+                    false,
+                    &mut on_submit,
+                );
+            }
+            Screen::Main => self.draw_main_screen(ui),
+        });
+    }
+}
+
+/// Punto de entrada de la app de escritorio.
+pub(crate) fn run_gui(vault_dir: Option<PathBuf>, auto_lock_secs: u64) -> Result<()> {
+    let _ = auto_lock_secs; // Se conecta con AutoLock en una versión futura
+    let vault_path = vault_dir.unwrap_or_else(|| vault_dir_from(None));
+
+    let native_options = eframe::NativeOptions::default();
+    eframe::run_native(
+        "Bóveda Cifrada",
+        native_options,
+        Box::new(|_cc| {
+            Ok(Box::new(BovedaApp {
+                vault_path,
+                ..Default::default()
+            }))
+        }),
+    )
+    .map_err(|e| anyhow::anyhow!("Error iniciando GUI: {e}"))
+}
