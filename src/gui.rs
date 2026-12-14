@@ -4,8 +4,8 @@
 //! nunca `rpassword`/stdin y nunca mantiene la contraseña en `String` plano persistente.
 
 use crate::core::{
-    add_with_key, get_with_key, init_with_password, read_vault_key, rm_with_key, Config, Entry,
-    Vault, MIN_PASS_LEN,
+    add_with_key, get_with_key, init_with_password, lockout_delay_secs, read_vault_key,
+    rm_with_key, AutoLock, Config, Entry, Vault, MIN_PASS_LEN,
 };
 use crate::paths::vault_dir_from;
 use anyhow::{bail, Result};
@@ -14,6 +14,7 @@ use rfd::FileDialog;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -67,6 +68,8 @@ struct BovedaApp {
     vault_key: Option<Zeroizing<[u8; 32]>>,
     files: Vec<Entry>,
     worker: WorkerState,
+    /// Auto-bloqueo por inactividad (`None` si está desactivado).
+    auto_lock: Option<AutoLock>,
 
     // Formularios de contraseña (Zeroizing: no queda en String plano persistente).
     password: Zeroizing<String>,
@@ -81,6 +84,10 @@ struct BovedaApp {
     selected_file: Option<String>,
     new_file_path: Option<PathBuf>,
     extract_dir: Option<PathBuf>,
+
+    // Rate limiting (fallos de desbloqueo)
+    failed_attempts: u32,
+    locked_until: Option<Instant>,
 }
 
 impl Default for BovedaApp {
@@ -91,6 +98,7 @@ impl Default for BovedaApp {
             vault_key: None,
             files: Vec::new(),
             worker: WorkerState::new(),
+            auto_lock: None,
             password: Zeroizing::new(String::new()),
             password_confirm: Zeroizing::new(String::new()),
             password_visible: false,
@@ -101,6 +109,8 @@ impl Default for BovedaApp {
             selected_file: None,
             new_file_path: None,
             extract_dir: None,
+            failed_attempts: 0,
+            locked_until: None,
         }
     }
 }
@@ -332,15 +342,41 @@ impl BovedaApp {
     }
 
     /// Intenta desbloquear la bóveda con la contraseña actual.
+    /// Aplica rate limiting por fallos consecutivos (tope 60 s).
     /// La clave derivada se guarda en `vault_key` y la contraseña se borra de memoria.
     fn try_unlock_sync(&mut self) -> Result<()> {
         if self.password.is_empty() {
             bail!("Escribe la contraseña");
         }
-        let key = read_vault_key(&self.vault_path, &self.password)?;
+        // Rate limiting: si estamos en periodo de bloqueo, rechazar sin probar.
+        if let Some(until) = self.locked_until {
+            let now = Instant::now();
+            let remaining = until.saturating_duration_since(now);
+            if !remaining.is_zero() {
+                let rem = remaining.as_secs().max(1);
+                bail!("Demasiados intentos fallidos. Inténtalo de nuevo en {rem} segundos.");
+            } else {
+                self.locked_until = None;
+                self.failed_attempts = 0;
+            }
+        }
+        let key = match read_vault_key(&self.vault_path, &self.password) {
+            Ok(k) => k,
+            Err(_e) => {
+                self.failed_attempts += 1;
+                let delay = lockout_delay_secs(self.failed_attempts).min(60);
+                self.locked_until = Some(Instant::now() + Duration::from_secs(delay));
+                self.password = Zeroizing::new(String::new());
+                bail!(
+                    "Contraseña incorrecta. Espera {delay} segundos antes de volver a intentarlo."
+                )
+            }
+        };
         self.vault_key = Some(key);
         self.password = Zeroizing::new(String::new());
         self.password_confirm = Zeroizing::new(String::new());
+        self.failed_attempts = 0;
+        self.locked_until = None;
         self.screen = Screen::Main;
         self.reload_files();
         self.clear_status();
@@ -363,6 +399,11 @@ impl BovedaApp {
                     .unwrap_or_default()
                     .to_string_lossy()
             ));
+            if let Some(al) = &self.auto_lock {
+                if al.is_enabled() && self.vault_key.is_some() && al.remaining_secs() > 0 {
+                    ui.label(format!("Bloqueo automático en {} s", al.remaining_secs()));
+                }
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.loading {
                     if let Some((frac, msg)) = &self.progress {
@@ -609,9 +650,48 @@ impl eframe::App for BovedaApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_worker(ctx);
 
-        // Solicita repintado mientras hay una operación en curso (barra de progreso).
+        // Actividad de usuario para el auto-bloqueo (cualquier evento de entrada).
+        if let Some(al) = &mut self.auto_lock {
+            let has_input = ctx.input(|i| !i.raw.events.is_empty() || i.pointer.any_pressed());
+            if has_input {
+                al.record_activity();
+            }
+        }
+
+        // Auto-bloqueo por inactividad: bloquea de verdad al llegar a 0.
+        if let Some(al) = &self.auto_lock {
+            if self.vault_key.is_some() && al.is_enabled() && al.remaining_secs() == 0 {
+                self.vault_key = None;
+                self.screen = Screen::Start;
+                self.files.clear();
+                self.selected_file = None;
+                self.set_status("Bóveda bloqueada por inactividad", false);
+            }
+        }
+
+        // Solicita repintado mientras hay operación en curso o cuenta atrás de auto-bloqueo.
         if self.loading {
             ctx.request_repaint();
+        }
+        if let Some(al) = &self.auto_lock {
+            if self.vault_key.is_some() && al.is_enabled() && al.remaining_secs() > 0 {
+                ctx.request_repaint();
+            }
+        }
+
+        // Drag & drop: soltar archivos para añadirlos a la bóveda.
+        if matches!(self.screen, Screen::Main) {
+            let dropped: Vec<PathBuf> = ctx.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .filter_map(|f| f.path.clone())
+                    .collect()
+            });
+            for path in dropped {
+                self.new_file_path = Some(path);
+                self.do_add_file();
+            }
         }
 
         egui::CentralPanel::default().show(ctx, |ui| match self.screen {
@@ -647,16 +727,22 @@ impl eframe::App for BovedaApp {
 
 /// Punto de entrada de la app de escritorio.
 pub(crate) fn run_gui(vault_dir: Option<PathBuf>, auto_lock_secs: u64) -> Result<()> {
-    let _ = auto_lock_secs; // Se conecta con AutoLock en una versión futura
     let vault_path = vault_dir.unwrap_or_else(|| vault_dir_from(None));
+
+    let auto_lock = if auto_lock_secs > 0 {
+        Some(AutoLock::new(auto_lock_secs))
+    } else {
+        None
+    };
 
     let native_options = eframe::NativeOptions::default();
     eframe::run_native(
         "Bóveda Cifrada",
         native_options,
-        Box::new(|_cc| {
+        Box::new(move |_cc| {
             Ok(Box::new(BovedaApp {
-                vault_path,
+                vault_path: vault_path.clone(),
+                auto_lock,
                 ..Default::default()
             }))
         }),
