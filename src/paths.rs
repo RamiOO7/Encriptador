@@ -9,14 +9,12 @@ use std::path::{Path, PathBuf};
 pub(crate) const VAULT_DIR_NAME: &str = "boveda_datos";
 
 /// Nombre del archivo de listado de archivos bloqueados (junto al exe, visible).
-#[allow(dead_code)]
 pub(crate) const BLOCKED_FILES_NAME: &str = "ARCHIVOS_BLOQUEADOS.txt";
 
 /// Carpeta de descargas de la bóveda (junto al exe).
 pub(crate) const DOWNLOADS_BOVEDA_NAME: &str = "Descargas_Boveda";
 
 /// Texto inicial del archivo `ARCHIVOS_BLOQUEADOS.txt`.
-#[allow(dead_code)]
 pub(crate) const BLOCKED_FILES_DEFAULT_TEXT: &str = "\
 ARCHIVOS BLOQUEADOS DE LA BÓVEDA
 ================================
@@ -64,27 +62,25 @@ pub(crate) fn downloads_boveda_dir() -> PathBuf {
 }
 
 /// Ruta del archivo `ARCHIVOS_BLOQUEADOS.txt` junto al ejecutable (visible, no oculta).
-#[allow(dead_code)]
 pub(crate) fn blocked_files_path_from(exe_dir: Option<&Path>) -> PathBuf {
     exe_dir
         .map(|d| d.join(BLOCKED_FILES_NAME))
         .unwrap_or_else(|| PathBuf::from(BLOCKED_FILES_NAME))
 }
 
-/// Ruta del archivo `ARCHIVOS_BLOQUEADOS.txt` junto al ejecutable actual.
-#[allow(dead_code)]
-pub(crate) fn blocked_files_path() -> PathBuf {
-    blocked_files_path_from(exe_dir_from_system().as_deref())
-}
-
-/// Crea `ARCHIVOS_BLOQUEADOS.txt` junto al ejecutable si aún no existe.
-#[allow(dead_code)]
-pub(crate) fn ensure_blocked_files_file() -> Result<()> {
-    let path = blocked_files_path();
+/// Crea `ARCHIVOS_BLOQUEADOS.txt` junto al directorio del ejecutable si aún no existe.
+/// La versión con directorio inyectado permite probarla sin tocar el exe real.
+pub(crate) fn ensure_blocked_files_file_from(exe_dir: Option<&Path>) -> Result<()> {
+    let path = blocked_files_path_from(exe_dir);
     if !path.exists() {
         fs::write(&path, BLOCKED_FILES_DEFAULT_TEXT)?;
     }
     Ok(())
+}
+
+/// Crea `ARCHIVOS_BLOQUEADOS.txt` junto al ejecutable si aún no existe.
+pub(crate) fn ensure_blocked_files_file() -> Result<()> {
+    ensure_blocked_files_file_from(exe_dir_from_system().as_deref())
 }
 
 /// Marca una ruta como oculta en Windows (no-op en otros SO), sin lanzar procesos.
@@ -158,16 +154,17 @@ mod tests {
     #[test]
     fn test_ensure_blocked_files_file_creates_visible_file() {
         let tmp = TempDir::new().unwrap();
-        // Inyectamos el directorio temporal como "directorio del exe".
-        // blocked_files_path_from ignora la ocultación de la carpeta boveda_datos: el
-        // archivo de bloqueados va directamente junto al exe (visible).
+        // Inyectamos el directorio temporal como "directorio del exe" para no tocar el exe real.
         let path = blocked_files_path_from(Some(tmp.path()));
         assert!(!path.exists());
-        // ensure_blocked_files_file usa el exe real, no el inyectado, así que
-        // comprobamos el comportamiento escribiendo el texto directamente.
-        fs::write(&path, BLOCKED_FILES_DEFAULT_TEXT).unwrap();
+        ensure_blocked_files_file_from(Some(tmp.path())).unwrap();
         assert!(path.exists());
         let content = fs::read_to_string(&path).unwrap();
         assert!(content.contains("ARCHIVOS BLOQUEADOS DE LA BÓVEDA"));
+        // Si ya existe, no se sobrescribe.
+        let before = fs::metadata(&path).unwrap().modified().unwrap();
+        ensure_blocked_files_file_from(Some(tmp.path())).unwrap();
+        let after = fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(before, after);
     }
 }

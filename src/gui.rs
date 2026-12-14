@@ -8,7 +8,7 @@ use crate::core::{
     read_vault_key, remove_download, rm_with_key, show_in_folder, validate_safe_name, AutoLock,
     Config, DownloadFile, Entry, Vault, MIN_PASS_LEN,
 };
-use crate::paths::{downloads_boveda_dir, vault_dir_from};
+use crate::paths::{downloads_boveda_dir, ensure_blocked_files_file, vault_dir_from};
 use anyhow::{bail, Result};
 use eframe::egui;
 use rfd::FileDialog;
@@ -96,6 +96,9 @@ struct BovedaApp {
     // Descargas
     downloads: Vec<DownloadFile>,
     selected_download: Option<String>,
+
+    // Aviso si no se pudo crear ARCHIVOS_BLOQUEADOS.txt al arrancar.
+    blocked_files_error: Option<String>,
 }
 
 impl Default for BovedaApp {
@@ -121,6 +124,7 @@ impl Default for BovedaApp {
             locked_until: None,
             downloads: Vec::new(),
             selected_download: None,
+            blocked_files_error: None,
         }
     }
 }
@@ -221,6 +225,11 @@ impl BovedaApp {
                     egui::Color32::from_rgb(100, 255, 100)
                 };
                 ui.colored_label(color, &self.status_message);
+            }
+
+            if let Some(err) = &self.blocked_files_error {
+                ui.add_space(10.0);
+                ui.colored_label(egui::Color32::from_rgb(255, 140, 100), err);
             }
 
             ui.add_space(20.0);
@@ -916,6 +925,12 @@ impl BovedaApp {
 pub(crate) fn run_gui(vault_dir: Option<PathBuf>, auto_lock_secs: u64) -> Result<()> {
     let vault_path = vault_dir.unwrap_or_else(|| vault_dir_from(None));
 
+    // Crear ARCHIVOS_BLOQUEADOS.txt junto al exe antes de mostrar la ventana.
+    // Si falla, no impide el arranque: se muestra un aviso en pantalla.
+    let blocked_files_error = ensure_blocked_files_file()
+        .err()
+        .map(|e| format!("No se pudo crear ARCHIVOS_BLOQUEADOS.txt junto al ejecutable: {e}"));
+
     let auto_lock = if auto_lock_secs > 0 {
         Some(AutoLock::new(auto_lock_secs))
     } else {
@@ -930,6 +945,7 @@ pub(crate) fn run_gui(vault_dir: Option<PathBuf>, auto_lock_secs: u64) -> Result
             Ok(Box::new(BovedaApp {
                 vault_path: vault_path.clone(),
                 auto_lock,
+                blocked_files_error,
                 ..Default::default()
             }))
         }),
