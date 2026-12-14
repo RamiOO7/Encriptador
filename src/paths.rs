@@ -9,12 +9,14 @@ use std::path::{Path, PathBuf};
 pub(crate) const VAULT_DIR_NAME: &str = "boveda_datos";
 
 /// Nombre del archivo de listado de archivos bloqueados (junto al exe, visible).
+#[allow(dead_code)]
 pub(crate) const BLOCKED_FILES_NAME: &str = "ARCHIVOS_BLOQUEADOS.txt";
 
 /// Carpeta de descargas de la bóveda (junto al exe).
 pub(crate) const DOWNLOADS_BOVEDA_NAME: &str = "Descargas_Boveda";
 
 /// Texto inicial del archivo `ARCHIVOS_BLOQUEADOS.txt`.
+#[allow(dead_code)]
 pub(crate) const BLOCKED_FILES_DEFAULT_TEXT: &str = "\
 ARCHIVOS BLOQUEADOS DE LA BÓVEDA
 ================================
@@ -62,6 +64,7 @@ pub(crate) fn downloads_boveda_dir() -> PathBuf {
 }
 
 /// Ruta del archivo `ARCHIVOS_BLOQUEADOS.txt` junto al ejecutable (visible, no oculta).
+#[allow(dead_code)]
 pub(crate) fn blocked_files_path_from(exe_dir: Option<&Path>) -> PathBuf {
     exe_dir
         .map(|d| d.join(BLOCKED_FILES_NAME))
@@ -69,11 +72,13 @@ pub(crate) fn blocked_files_path_from(exe_dir: Option<&Path>) -> PathBuf {
 }
 
 /// Ruta del archivo `ARCHIVOS_BLOQUEADOS.txt` junto al ejecutable actual.
+#[allow(dead_code)]
 pub(crate) fn blocked_files_path() -> PathBuf {
     blocked_files_path_from(exe_dir_from_system().as_deref())
 }
 
 /// Crea `ARCHIVOS_BLOQUEADOS.txt` junto al ejecutable si aún no existe.
+#[allow(dead_code)]
 pub(crate) fn ensure_blocked_files_file() -> Result<()> {
     let path = blocked_files_path();
     if !path.exists() {

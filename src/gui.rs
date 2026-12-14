@@ -758,7 +758,7 @@ impl eframe::App for BovedaApp {
 
         // Auto-bloqueo por inactividad: bloquea de verdad al llegar a 0.
         if let Some(al) = &self.auto_lock {
-            if self.vault_key.is_some() && al.is_enabled() && al.remaining_secs() == 0 {
+            if self.vault_key.is_some() && al.should_lock() {
                 self.vault_key = None;
                 self.screen = Screen::Start;
                 self.files.clear();

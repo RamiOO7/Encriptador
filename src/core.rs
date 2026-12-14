@@ -23,12 +23,11 @@ use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::{
-    collections::HashMap,
     fs::{self, File},
     io::{self, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock},
-    time::{Duration, Instant, SystemTime},
+    sync::Mutex,
+    time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
 use zxcvbn::zxcvbn;
@@ -52,10 +51,7 @@ const ARGON2_MAX_P_COST: u32 = 16;
 // formato). No hay riesgo de reutilización: cada archivo tiene su propia clave (sal de 32 bytes).
 pub(crate) const STREAM_PREFIX_BYTES: usize = 12;
 
-// Constantes de la app web (reutilizadas por la GUI para el rate limiting de desbloqueo)
-const SESSION_TOKEN_BYTES: usize = 32;
-const SESSION_TTL_SECS: u64 = 30 * 60; // 30 minutos
-const PASSWORD_MAX_ATTEMPTS: u32 = 5;
+// Retardo de bloqueo por fallos de contraseña (rate limiting, tope 60 s).
 const PASSWORD_LOCKOUT_BASE_SECS: u64 = 2; // backoff exponencial: 1, 2, 4, 8, 16, 32, 60...
 const PASSWORD_LOCKOUT_MAX_SECS: u64 = 60; // tope máximo de bloqueo
 
@@ -70,109 +66,6 @@ pub(crate) fn lockout_delay_secs(failed: u32) -> u64 {
 }
 
 pub(crate) static VAULT_PASSWORD: Mutex<Option<Zeroizing<String>>> = Mutex::new(None);
-
-// ---------- Sesiones y rate limiting (en memoria, se borran al cerrar) ----------
-
-#[derive(Clone)]
-pub(crate) struct SessionStore {
-    sessions: Arc<RwLock<HashMap<String, SessionData>>>,
-    failed_attempts: Arc<RwLock<HashMap<String, (u32, Instant)>>>, // clave -> (intentos, último)
-}
-
-#[derive(Clone)]
-pub(crate) struct SessionData {
-    pub(crate) vault_key: Key,
-    pub(crate) created_at: Instant,
-    pub(crate) last_access: Instant,
-    pub(crate) vault_path: PathBuf,
-}
-
-impl SessionStore {
-    pub(crate) fn new() -> Self {
-        Self {
-            sessions: Arc::new(RwLock::new(HashMap::new())),
-            failed_attempts: Arc::new(RwLock::new(HashMap::new())),
-        }
-    }
-
-    pub(crate) fn create_session(&self, vault_key: Key, vault_path: PathBuf) -> String {
-        let mut token_bytes = [0u8; SESSION_TOKEN_BYTES];
-        OsRng.fill_bytes(&mut token_bytes);
-        let token = hex::encode(token_bytes);
-        let now = Instant::now();
-        let session = SessionData {
-            vault_key,
-            created_at: now,
-            last_access: now,
-            vault_path,
-        };
-        self.sessions
-            .write()
-            .unwrap()
-            .insert(token.clone(), session);
-        token
-    }
-
-    /// Valida la sesión (TTL + inactividad). Si `touch` es true y la sesión es válida,
-    /// renueva `last_access` EN EL ALMACÉN. Las sesiones caducadas se eliminan.
-    pub(crate) fn validate_session(
-        &self,
-        token: &str,
-        auto_lock_secs: u64,
-        touch: bool,
-    ) -> Option<SessionData> {
-        let mut sessions = self.sessions.write().unwrap();
-        let s = sessions.get(token)?;
-        let expired = s.created_at.elapsed() > Duration::from_secs(SESSION_TTL_SECS)
-            || (auto_lock_secs > 0
-                && s.last_access.elapsed() > Duration::from_secs(auto_lock_secs));
-        if expired {
-            sessions.remove(token);
-            return None;
-        }
-        let s = sessions.get_mut(token)?;
-        if touch {
-            s.last_access = Instant::now();
-        }
-        Some(s.clone())
-    }
-
-    pub(crate) fn delete_session(&self, token: &str) {
-        self.sessions.write().unwrap().remove(token);
-    }
-
-    pub(crate) fn clear_all(&self) {
-        self.sessions.write().unwrap().clear();
-        self.failed_attempts.write().unwrap().clear();
-    }
-
-    pub(crate) fn record_failed_attempt(&self, key: &str) -> u64 {
-        let mut attempts = self.failed_attempts.write().unwrap();
-        let now = Instant::now();
-        let entry = attempts.entry(key.to_string()).or_insert((0, now));
-        entry.0 = entry.0.saturating_add(1);
-        entry.1 = now;
-        lockout_delay_secs(entry.0)
-    }
-
-    pub(crate) fn check_rate_limit(&self, key: &str) -> Option<u64> {
-        let attempts = self.failed_attempts.read().unwrap();
-        if let Some((count, last)) = attempts.get(key) {
-            if *count >= PASSWORD_MAX_ATTEMPTS {
-                let delay = lockout_delay_secs(*count);
-                let elapsed = last.elapsed().as_secs();
-                if elapsed < delay {
-                    return Some(delay - elapsed);
-                }
-            }
-        }
-        None
-    }
-
-    pub(crate) fn clear_failed_attempts(&self, key: &str) {
-        self.failed_attempts.write().unwrap().remove(key);
-    }
-}
 
 // ---------- Configuración ----------
 
@@ -951,6 +844,7 @@ fn collect_files(paths: &[PathBuf], recursive: bool) -> Result<Vec<(String, Path
 
 /// Cifra y añade archivos con una clave de bóveda dada (sin interacción de consola).
 /// `on_progress` recibe fracción (0.0 ..= 1.0) y mensaje descriptivo.
+#[allow(clippy::type_complexity)]
 pub(crate) fn add_with_key(
     dir: &Path,
     paths: &[PathBuf],
@@ -1076,7 +970,7 @@ pub(crate) fn cmd_add(
         false,
         Some(&mut |frac, msg| {
             if let Some(pb) = pb.as_mut() {
-                let _ = pb.set_position((frac * total_size as f32) as u64);
+                pb.set_position((frac * total_size as f32) as u64);
                 pb.set_message(msg.to_string());
             } else if per_file {
                 print_success(config, msg);
@@ -1101,6 +995,8 @@ pub(crate) fn cmd_list(dir: &Path, config: &Config) -> Result<()> {
 
 /// Descifra y extrae archivos con una clave de bóveda dada (sin interacción de consola).
 /// `on_progress` recibe fracción (0.0 ..= 1.0) y mensaje descriptivo.
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
 pub(crate) fn get_with_key(
     dir: &Path,
     name: &str,
@@ -1236,7 +1132,7 @@ pub(crate) fn cmd_get(
         dry_run,
         Some(&mut |frac, msg| {
             if let Some(pb) = pb.as_mut() {
-                let _ = pb.set_position((frac * total_size as f32) as u64);
+                pb.set_position((frac * total_size as f32) as u64);
                 pb.set_message(msg.to_string());
             }
         }),
@@ -1363,6 +1259,7 @@ pub(crate) fn cmd_passwd(dir: &Path, config: &Config, dry_run: bool) -> Result<(
 
 /// Verifica la integridad de la bóveda con una clave dada (sin interacción de consola).
 /// `on_progress` recibe fracción (0.0 ..= 1.0) y mensaje descriptivo.
+#[allow(clippy::type_complexity)]
 pub(crate) fn verify_with_key(
     dir: &Path,
     key: &[u8; 32],
@@ -1446,7 +1343,7 @@ pub(crate) fn cmd_verify(dir: &Path, config: &Config) -> Result<()> {
         config,
         Some(&mut |frac, msg| {
             if let Some(pb) = pb.as_mut() {
-                let _ = pb.set_position((frac * total as f32) as u64);
+                pb.set_position((frac * total as f32) as u64);
                 pb.set_message(msg.to_string());
             }
         }),
@@ -1465,7 +1362,6 @@ pub(crate) struct DownloadFile {
     pub(crate) name: String,
     pub(crate) rel_path: String,
     pub(crate) size: u64,
-    pub(crate) modified: Option<SystemTime>,
 }
 
 /// Lista los archivos de `dir` (no recursivo), solo rutas dentro de `dir`
@@ -1489,7 +1385,7 @@ pub(crate) fn list_downloads(dir: &Path) -> Result<Vec<DownloadFile>> {
             continue; // ruta fuera de la carpeta de descargas
         }
         let rel_path = path
-            .strip_prefix(&dir)
+            .strip_prefix(dir)
             .map(|p| p.to_string_lossy().replace('\\', "/").to_string())
             .unwrap_or_else(|_| {
                 path.file_name()
@@ -1507,7 +1403,6 @@ pub(crate) fn list_downloads(dir: &Path) -> Result<Vec<DownloadFile>> {
             name,
             rel_path,
             size: meta.len(),
-            modified: meta.modified().ok(),
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -2011,26 +1906,6 @@ mod tests {
         for i in 7..=100 {
             assert_eq!(lockout_delay_secs(i), 60, "delay({i}) should be 60");
         }
-    }
-
-    #[test]
-    fn test_rate_limit_reset_on_success() {
-        let store = SessionStore::new();
-        let key = "local";
-
-        for _ in 0..5 {
-            store.record_failed_attempt(key);
-        }
-        assert!(
-            store.check_rate_limit(key).is_some(),
-            "debería estar limitado tras 5 fallos"
-        );
-
-        store.clear_failed_attempts(key);
-        assert!(
-            store.check_rate_limit(key).is_none(),
-            "no debería estar limitado tras un acierto"
-        );
     }
 
     #[test]
