@@ -776,13 +776,16 @@ impl eframe::App for BovedaApp {
             }
         }
 
-        // Solicita repintado mientras hay operación en curso o cuenta atrás de auto-bloqueo.
+        // Repintado: cada segundo mientras hay clave y auto-bloqueo activo (cuenta atrás visible).
+        // Cuando está bloqueada (sin clave) no hay repintado continuo.
         if self.loading {
             ctx.request_repaint();
         }
-        if let Some(al) = &self.auto_lock {
-            if self.vault_key.is_some() && al.is_enabled() && al.remaining_secs() > 0 {
-                ctx.request_repaint();
+        if self.vault_key.is_some() {
+            if let Some(al) = &self.auto_lock {
+                if al.is_enabled() {
+                    ctx.request_repaint_after(Duration::from_secs(1));
+                }
             }
         }
 
