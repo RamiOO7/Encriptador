@@ -4,9 +4,10 @@
 //! nunca `rpassword`/stdin y nunca mantiene la contraseña en `String` plano persistente.
 
 use crate::core::{
-    add_with_key, get_with_key, init_with_password, list_downloads, lockout_delay_secs, open_file,
-    passwd_with_password, read_vault_key, remove_download, rm_with_key, show_in_folder,
-    validate_safe_name, AutoLock, Config, DownloadFile, Entry, Vault, MIN_PASS_LEN,
+    add_with_key, get_with_key, init_with_password, list_downloads, load_config,
+    lockout_delay_secs, open_file, passwd_with_password, read_vault_key, remove_download,
+    rm_with_key, show_in_folder, validate_safe_name, AutoLock, Config, DownloadFile, Entry, Vault,
+    MIN_PASS_LEN,
 };
 use crate::paths::{downloads_boveda_dir, ensure_blocked_files_file, vault_dir_from};
 use anyhow::{bail, Result};
@@ -110,6 +111,9 @@ struct BovedaApp {
     // Auto-bloqueo ya disparó (bóveda bloqueada por inactividad): no reiniciar el
     // temporizador hasta que el usuario desbloquee explícitamente.
     auto_lock_blocked: bool,
+
+    // Configuración de la app (verbosidad, progreso, interactividad...).
+    config: Config,
 }
 
 impl Default for BovedaApp {
@@ -140,6 +144,7 @@ impl Default for BovedaApp {
             change_new_password: Zeroizing::new(String::new()),
             change_new_confirm: Zeroizing::new(String::new()),
             auto_lock_blocked: false,
+            config: Config::default(),
         }
     }
 }
@@ -285,10 +290,7 @@ impl BovedaApp {
                         .password(true)
                         .hint_text("••••••••")
                 };
-                let response = ui.add(text_edit);
-                if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Tab)) {
-                    self.password_visible = !self.password_visible;
-                }
+                let _response = ui.add(text_edit);
                 self.password = Zeroizing::new(text);
             });
 
@@ -305,10 +307,7 @@ impl BovedaApp {
                             .password(true)
                             .hint_text("••••••••")
                     };
-                    let response = ui.add(text_edit);
-                    if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Tab)) {
-                        self.password_visible = !self.password_visible;
-                    }
+                    let _response = ui.add(text_edit);
                     self.password_confirm = Zeroizing::new(text);
                 });
             }
@@ -354,13 +353,13 @@ impl BovedaApp {
 
         let vault_path = self.vault_path.clone();
         let password = self.password.clone();
+        let config = self.config.clone();
         let tx = self.worker.tx.clone();
         self.loading = true;
         self.progress = Some((0.0, "Creando bóveda...".to_string()));
 
         thread::spawn(move || {
             let result = (move || -> Result<String> {
-                let config = Config::default();
                 init_with_password(&vault_path, &password, &config, false)?;
                 Ok(format!(
                     "Bóveda creada en {}",
@@ -553,6 +552,7 @@ impl BovedaApp {
         };
         let key = Zeroizing::new(key_ref.clone());
         let vault_path = self.vault_path.clone();
+        let config = self.config.clone();
         let tx = self.worker.tx.clone();
         let tx_progress = tx.clone();
         self.loading = true;
@@ -560,7 +560,6 @@ impl BovedaApp {
 
         thread::spawn(move || {
             let result = (move || -> Result<Vec<Entry>> {
-                let config = Config::default();
                 add_with_key(
                     &vault_path,
                     &paths,
@@ -613,6 +612,7 @@ impl BovedaApp {
         };
         let key = Zeroizing::new(key_ref.clone());
         let vault_path = self.vault_path.clone();
+        let config = self.config.clone();
         let tx = self.worker.tx.clone();
         let tx_progress = tx.clone();
         self.loading = true;
@@ -620,7 +620,6 @@ impl BovedaApp {
 
         thread::spawn(move || {
             let result = (move || -> Result<String> {
-                let config = Config::default();
                 let out_path = extract_dir.join(&name);
                 get_with_key(
                     &vault_path,
@@ -634,10 +633,7 @@ impl BovedaApp {
                         let _ = tx_progress.send(WorkerMsg::Progress(frac, msg.to_string()));
                     }),
                 )?;
-                Ok(format!(
-                    "Extraído a {}",
-                    out_path.file_name().unwrap_or_default().to_string_lossy()
-                ))
+                Ok(format!("Extraído a {}", out_path.to_string_lossy()))
             })();
             match result {
                 Ok(msg) => {
@@ -656,13 +652,13 @@ impl BovedaApp {
         };
         let key = Zeroizing::new(key_ref.clone());
         let vault_path = self.vault_path.clone();
+        let config = self.config.clone();
         let tx = self.worker.tx.clone();
         self.loading = true;
         self.selected_file = None;
 
         thread::spawn(move || {
             let result = (move || -> Result<Vec<Entry>> {
-                let config = Config::default();
                 rm_with_key(&vault_path, &name, &key, &config, false)?;
                 let v = Vault::open_with_key(&vault_path, &key)?;
                 Ok(v.index.entries.clone())
@@ -995,6 +991,7 @@ impl BovedaApp {
         let vault_path = self.vault_path.clone();
         let old_pass = self.change_old_password.clone();
         let new_pass = self.change_new_password.clone();
+        let config = self.config.clone();
         let tx = self.worker.tx.clone();
         self.loading = true;
         self.progress = Some((0.0, "Cambiando contraseña...".to_string()));
@@ -1003,7 +1000,7 @@ impl BovedaApp {
             let result = (move || -> Result<String> {
                 // read_vault_key valida que la contraseña antigua es correcta.
                 let _key = read_vault_key(&vault_path, &old_pass)?;
-                passwd_with_password(&vault_path, &old_pass, &new_pass, &Config::default(), false)?;
+                passwd_with_password(&vault_path, &old_pass, &new_pass, &config, false)?;
                 Ok("Contraseña cambiada correctamente.".to_string())
             })();
             match result {
@@ -1100,6 +1097,7 @@ impl BovedaApp {
 /// Punto de entrada de la app de escritorio.
 pub(crate) fn run_gui(vault_dir: Option<PathBuf>, auto_lock_secs: u64) -> Result<()> {
     let vault_path = vault_dir.unwrap_or_else(|| vault_dir_from(None));
+    let config = load_config();
 
     // Crear ARCHIVOS_BLOQUEADOS.txt junto al exe antes de mostrar la ventana.
     // Si falla, no impide el arranque: se muestra un aviso en pantalla.
@@ -1122,6 +1120,7 @@ pub(crate) fn run_gui(vault_dir: Option<PathBuf>, auto_lock_secs: u64) -> Result
                 vault_path: vault_path.clone(),
                 auto_lock,
                 blocked_files_error,
+                config,
                 ..Default::default()
             }))
         }),
