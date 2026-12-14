@@ -4,10 +4,11 @@
 //! nunca `rpassword`/stdin y nunca mantiene la contraseña en `String` plano persistente.
 
 use crate::core::{
-    add_with_key, get_with_key, init_with_password, lockout_delay_secs, read_vault_key,
-    rm_with_key, AutoLock, Config, Entry, Vault, MIN_PASS_LEN,
+    add_with_key, get_with_key, init_with_password, list_downloads, lockout_delay_secs, open_file,
+    read_vault_key, remove_download, rm_with_key, show_in_folder, validate_safe_name, AutoLock,
+    Config, DownloadFile, Entry, Vault, MIN_PASS_LEN,
 };
-use crate::paths::vault_dir_from;
+use crate::paths::{downloads_boveda_dir, vault_dir_from};
 use anyhow::{bail, Result};
 use eframe::egui;
 use rfd::FileDialog;
@@ -27,6 +28,8 @@ enum Screen {
     Unlock,
     /// Bóveda desbloqueada: listar y gestionar archivos.
     Main,
+    /// Carpeta de descargas `Descargas_Boveda` junto al ejecutable.
+    Downloads,
 }
 
 /// Resultado de una operación criptográfica en segundo plano.
@@ -34,6 +37,7 @@ enum OpResult {
     Success(String),
     Error(String),
     VaultListed(Vec<Entry>),
+    DownloadsListed(Vec<DownloadFile>),
 }
 
 /// Mensaje enviado desde el hilo de trabajo al hilo de la GUI.
@@ -88,6 +92,10 @@ struct BovedaApp {
     // Rate limiting (fallos de desbloqueo)
     failed_attempts: u32,
     locked_until: Option<Instant>,
+
+    // Descargas
+    downloads: Vec<DownloadFile>,
+    selected_download: Option<String>,
 }
 
 impl Default for BovedaApp {
@@ -111,6 +119,8 @@ impl Default for BovedaApp {
             extract_dir: None,
             failed_attempts: 0,
             locked_until: None,
+            downloads: Vec::new(),
+            selected_download: None,
         }
     }
 }
@@ -148,6 +158,12 @@ impl BovedaApp {
                     self.files = entries;
                     self.loading = false;
                     self.progress = None;
+                }
+                WorkerMsg::Done(OpResult::DownloadsListed(entries)) => {
+                    self.downloads = entries;
+                    self.loading = false;
+                    self.progress = None;
+                    self.selected_download = None;
                 }
             }
         }
@@ -464,6 +480,10 @@ impl BovedaApp {
             if ui.button("🔄 Actualizar lista").clicked() {
                 self.reload_files();
             }
+            if ui.button("📥 Descargas").clicked() {
+                self.screen = Screen::Downloads;
+                self.reload_downloads();
+            }
         });
 
         ui.add_space(10.0);
@@ -644,6 +664,84 @@ impl BovedaApp {
         self.password_confirm = Zeroizing::new(String::new());
         self.set_status("Escribe la contraseña actual para cambiarla", false);
     }
+
+    /// Lista los archivos de `Descargas_Boveda`.
+    fn reload_downloads(&mut self) {
+        let dir = downloads_boveda_dir();
+        let tx = self.worker.tx.clone();
+        self.loading = true;
+        self.progress = Some((0.0, "Listando descargas...".to_string()));
+        thread::spawn(move || {
+            let result = list_downloads(&dir);
+            match result {
+                Ok(entries) => {
+                    let _ = tx.send(WorkerMsg::Done(OpResult::DownloadsListed(entries)));
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerMsg::Done(OpResult::Error(format!("{e}"))));
+                }
+            }
+        });
+    }
+
+    /// Abre el archivo de descarga seleccionado con la aplicación predeterminada.
+    fn do_open_download(&mut self) {
+        let Some(rel) = self.selected_download.clone() else {
+            return;
+        };
+        if validate_safe_name(&rel).is_err() {
+            self.set_status("Ruta de descarga no válida", true);
+            return;
+        }
+        let path = downloads_boveda_dir().join(rel);
+        if let Err(e) = open_file(&path) {
+            self.set_status(&format!("No se pudo abrir el archivo: {e}"), true);
+        }
+    }
+
+    /// Muestra el archivo de descarga seleccionado en el explorador de archivos.
+    fn do_show_in_download(&mut self) {
+        let Some(rel) = self.selected_download.clone() else {
+            return;
+        };
+        if validate_safe_name(&rel).is_err() {
+            self.set_status("Ruta de descarga no válida", true);
+            return;
+        }
+        let path = downloads_boveda_dir().join(rel);
+        if let Err(e) = show_in_folder(&path) {
+            self.set_status(&format!("No se pudo mostrar en carpeta: {e}"), true);
+        }
+    }
+
+    /// Elimina el archivo de descarga seleccionado (solo dentro de la carpeta).
+    fn do_remove_download(&mut self) {
+        let Some(rel) = self.selected_download.clone() else {
+            return;
+        };
+        let dir = downloads_boveda_dir();
+        let tx = self.worker.tx.clone();
+        self.loading = true;
+        self.selected_download = None;
+        thread::spawn(move || {
+            let result = (move || -> Result<Vec<DownloadFile>> {
+                validate_safe_name(&rel)?;
+                remove_download(&dir, &rel)?;
+                list_downloads(&dir)
+            })();
+            match result {
+                Ok(entries) => {
+                    let _ = tx.send(WorkerMsg::Done(OpResult::Success(
+                        "Descarga eliminada.".to_string(),
+                    )));
+                    let _ = tx.send(WorkerMsg::Done(OpResult::DownloadsListed(entries)));
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerMsg::Done(OpResult::Error(format!("{e}"))));
+                }
+            }
+        });
+    }
 }
 
 impl eframe::App for BovedaApp {
@@ -721,6 +819,95 @@ impl eframe::App for BovedaApp {
                 );
             }
             Screen::Main => self.draw_main_screen(ui),
+            Screen::Downloads => self.draw_downloads_screen(ui),
+        });
+    }
+}
+
+impl BovedaApp {
+    /// Pantalla de descargas (`Descargas_Boveda` junto al ejecutable).
+    fn draw_downloads_screen(&mut self, ui: &mut egui::Ui) {
+        ui.vertical(|ui| {
+            ui.heading("Descargas de la bóveda");
+            ui.add_space(10.0);
+
+            ui.horizontal(|ui| {
+                if ui.button("🔄 Actualizar").clicked() {
+                    self.reload_downloads();
+                }
+                if ui.button("⬇️ Abrir seleccionado").clicked() {
+                    self.do_open_download();
+                }
+                if ui.button("📁 Mostrar en carpeta").clicked() {
+                    self.do_show_in_download();
+                }
+                if ui.button("🗑️ Eliminar descarga").clicked() {
+                    self.do_remove_download();
+                }
+                if ui.button("← Volver").clicked() {
+                    self.screen = Screen::Main;
+                    self.selected_download = None;
+                    self.clear_status();
+                }
+            });
+
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(10.0);
+
+            if self.loading {
+                if let Some((frac, msg)) = &self.progress {
+                    ui.add(egui::ProgressBar::new(*frac).text(msg.clone()));
+                } else {
+                    ui.spinner();
+                }
+            }
+
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if self.downloads.is_empty() {
+                    ui.label("No hay archivos en Descargas_Boveda.");
+                } else {
+                    egui::Grid::new("download_grid")
+                        .striped(true)
+                        .show(ui, |ui| {
+                            ui.strong("Nombre");
+                            ui.strong("Tamaño");
+                            ui.strong("Ruta relativa");
+                            ui.strong("Seleccionar");
+                            ui.end_row();
+
+                            for dl in &self.downloads {
+                                let selected = self.selected_download.as_ref() == Some(&dl.name);
+                                ui.label(&dl.name);
+                                ui.label(format!("{} bytes", dl.size));
+                                ui.label(&dl.rel_path);
+                                if ui.radio(selected, "").clicked() {
+                                    if selected {
+                                        self.selected_download = None;
+                                    } else {
+                                        self.selected_download = Some(dl.name.clone());
+                                    }
+                                }
+                                ui.end_row();
+                            }
+                        });
+                }
+            });
+
+            if let Some(name) = &self.selected_download {
+                ui.add_space(10.0);
+                ui.label(format!("Seleccionado: {name}"));
+            }
+
+            if !self.status_message.is_empty() {
+                ui.add_space(10.0);
+                let color = if self.status_is_error {
+                    egui::Color32::from_rgb(255, 100, 100)
+                } else {
+                    egui::Color32::from_rgb(100, 255, 100)
+                };
+                ui.colored_label(color, &self.status_message);
+            }
         });
     }
 }
