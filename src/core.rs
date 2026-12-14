@@ -35,7 +35,7 @@ use zxcvbn::zxcvbn;
 pub(crate) const CHUNK: usize = 64 * 1024;
 pub(crate) const MAGIC: &[u8; 4] = b"BVD1";
 const FORMAT_VERSION: u8 = 1;
-pub(crate) const MIN_PASS_LEN: usize = 12;
+pub(crate) const MIN_PASS_LEN: usize = 8;
 const LOCK_FILE: &str = ".lock";
 const CONFIG_FILE: &str = "config.toml";
 // Argon2: mínimos seguros (OWASP: m=64MiB, t=3, p=1) y máximos de cordura
