@@ -22,6 +22,7 @@ use indicatif::{HumanBytes, ProgressBar, ProgressStyle};
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use std::error::Error;
 use std::{
     fs::{self, File},
     io::{self, BufReader, BufWriter, Read, Write},
@@ -412,6 +413,10 @@ pub(crate) fn write_frame(w: &mut impl Write, ct: &[u8]) -> Result<()> {
 
 // ---------- Bloqueo de la bóveda (reintenta con backoff) ----------
 
+/// Bloqueo exclusivo de la bóveda usando el bloqueo de archivo del SO
+/// (`std::fs::File::try_lock`, Rust 1.89+). El lock se libera automáticamente
+/// al cerrar el archivo (Drop), por lo que no quedan archivos .lock huérfanos
+/// si el proceso muere.
 pub(crate) struct VaultLock {
     _file: File,
     lock_path: PathBuf,
@@ -420,44 +425,64 @@ pub(crate) struct VaultLock {
 impl VaultLock {
     pub(crate) fn acquire(dir: &Path) -> Result<Self> {
         let lock_path = dir.join(LOCK_FILE);
+        fs::create_dir_all(dir)?;
         let mut delay = Duration::from_millis(10);
         let max_delay = Duration::from_millis(500);
         let start = Instant::now();
         let timeout = Duration::from_secs(10);
 
-        loop {
+        let file = loop {
             match fs::OpenOptions::new()
-                .create_new(true)
+                .create(true)
+                .truncate(false)
                 .write(true)
                 .open(&lock_path)
             {
-                Ok(mut file) => {
-                    let _ = writeln!(file, "{}", std::process::id());
-                    return Ok(VaultLock {
-                        _file: file,
-                        lock_path,
-                    });
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    if start.elapsed() >= timeout {
-                        bail!(
-                            "No se pudo obtener el bloqueo de la bóveda tras 10 s (¿otro proceso la está usando? Si no, borra el archivo .lock)"
-                        );
+                Ok(file) => match file.try_lock() {
+                    Ok(()) => break file,
+                    Err(e) => {
+                        // TryLockError es opaca; detectamos WouldBlock a través del
+                        // error subyacente (io::Error) o, de último recurso, del mensaje.
+                        let is_wouldblock = e
+                            .source()
+                            .and_then(|src| src.downcast_ref::<io::Error>())
+                            .is_some_and(|io_err| io_err.kind() == io::ErrorKind::WouldBlock)
+                            || e
+                                .to_string()
+                                .to_lowercase()
+                                .contains("would block");
+                        if is_wouldblock {
+                            if start.elapsed() >= timeout {
+                                bail!(
+                                    "No se pudo obtener el bloqueo de la bóveda tras 10 s (¿otro proceso la está usando?)"
+                                );
+                            }
+                            drop(file);
+                            std::thread::sleep(delay);
+                            delay = (delay * 2).min(max_delay);
+                        } else {
+                            return Err(e).context("No se pudo bloquear el archivo de la bóveda");
+                        }
                     }
-                    std::thread::sleep(delay);
-                    delay = (delay * 2).min(max_delay);
-                }
+                },
                 Err(e) => {
-                    return Err(e).context("No se pudo crear el archivo de bloqueo");
+                    return Err(e).context("No se pudo abrir el archivo de bloqueo");
                 }
             }
-        }
+        };
+
+        Ok(VaultLock {
+            _file: file,
+            lock_path,
+        })
     }
 }
 
 impl Drop for VaultLock {
     fn drop(&mut self) {
-        // En Windows el archivo .lock persistiría y bloquearía create_new(): lo borramos.
+        // Al cerrar el archivo el SO libera el bloqueo automáticamente, incluso si
+        // el proceso muere. El archivo puede quedarse en disco pero sin lock activo,
+        // así que otro proceso podrá adquirirlo sin necesidad de borrar nada.
         let _ = fs::remove_file(&self.lock_path);
     }
 }
@@ -2138,6 +2163,51 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fs::read(out_dir.join("file1.txt")).unwrap(), b"datos");
+    }
+
+    #[test]
+    fn test_vault_lock_try_lock_excluye_dos_aperturas() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join(LOCK_FILE);
+        let f1 = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        assert!(f1.try_lock().is_ok(), "el primer try_lock debió funcionar");
+        let f2 = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        assert!(
+            f2.try_lock().is_err(),
+            "el segundo try_lock debió fallar (exclusión mutua)"
+        );
+        // Al soltar el primero, se puede adquirir de nuevo.
+        drop(f1);
+        let f3 = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        assert!(
+            f3.try_lock().is_ok(),
+            "tras soltar el lock se debe poder adquirir de nuevo"
+        );
+    }
+
+    #[test]
+    fn test_vault_lock_obtiene_y_suelta() {
+        let tmp = tempdir().unwrap();
+        {
+            let _v1 = VaultLock::acquire(tmp.path()).unwrap();
+        } // _v1 se droppea aquí y libera el bloqueo
+        // Tras soltar, se puede adquirir de nuevo.
+        let _v2 = VaultLock::acquire(tmp.path()).unwrap();
     }
 
     #[test]

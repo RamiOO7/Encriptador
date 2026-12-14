@@ -11,7 +11,7 @@ mod paths;
 
 use anyhow::{bail, Context, Result};
 use clap::{ArgAction, CommandFactory, Parser, Subcommand};
-use std::{io, path::PathBuf};
+use std::{io, path::PathBuf, thread, time::Duration};
 
 use crate::core::{get_vault_path, load_config, Config, AUTO_LOCK_DEFAULT_SECS};
 use crate::gui::BovedaApp;
@@ -147,6 +147,12 @@ fn attach_parent_console() -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    // Test hook: procesos hijos que mantienen el lock de la bóveda para probar
+    // la exclusión mutua entre procesos (--hold-lock / --hold-lock-and-exit).
+    if let Some(code) = maybe_hold_lock_for_test() {
+        std::process::exit(code);
+    }
+
     let cli = Cli::parse();
 
     #[cfg(target_os = "windows")]
@@ -284,4 +290,37 @@ fn cmd_completions(shell: String) -> Result<()> {
     let name = cmd.get_name().to_string();
     clap_complete::generate(shell, &mut cmd, name, &mut io::stdout());
     Ok(())
+}
+
+/// Test hook: si los argumentos son `--hold-lock <dir>` o
+/// `--hold-lock-and-exit <dir>`, el proceso adquiere el bloqueo de la bóveda
+/// en `dir` y (en el primer caso) duerme 2 s antes de salir. Se usa desde los
+/// tests de `core` para comprobar la exclusión mutua entre procesos. Devuelve
+/// `Some(código de salida)` cuando se trató como test hook, `None` en otro caso.
+fn maybe_hold_lock_for_test() -> Option<i32> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() != 3 {
+        return None;
+    }
+    let dir = PathBuf::from(&args[2]);
+    match args[1].as_str() {
+        "--hold-lock" => match crate::core::VaultLock::acquire(&dir) {
+            Ok(_lock) => {
+                thread::sleep(Duration::from_secs(2));
+                Some(0)
+            }
+            Err(e) => {
+                eprintln!("{}", e);
+                Some(1)
+            }
+        },
+        "--hold-lock-and-exit" => match crate::core::VaultLock::acquire(&dir) {
+            Ok(_lock) => Some(0),
+            Err(e) => {
+                eprintln!("{}", e);
+                Some(1)
+            }
+        },
+        _ => None,
+    }
 }
