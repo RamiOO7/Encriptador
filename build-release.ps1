@@ -13,10 +13,10 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-Write-Host "--> cargo clippy --all-targets -D warnings"
-cargo clippy --all-targets -D warnings
+Write-Host "--> cargo clippy --all-targets -- -D warnings"
+cargo clippy --all-targets -- -D warnings
 if ($LASTEXITCODE -ne 0) {
-    Write-Error "Error: cargo clippy --all-targets -D warnings falló. Corrige los warnings/lints antes de liberar."
+    Write-Error "Error: cargo clippy --all-targets -- -D warnings falló. Corrige los warnings/lints antes de liberar."
     exit 1
 }
 
