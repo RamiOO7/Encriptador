@@ -25,7 +25,7 @@ o que permanecen bloqueados. Es un listado informativo junto al ejecutable.
 
 /// Directorio del ejecutable (base portable).
 /// Para pruebas usar `vault_dir_from` / `downloads_boveda_dir_from` con un directorio inyectado.
-fn exe_dir_from_system() -> Option<PathBuf> {
+pub(crate) fn exe_dir_from_system() -> Option<PathBuf> {
     std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))

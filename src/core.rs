@@ -80,11 +80,12 @@ pub(crate) struct Config {
     pub(crate) interactive: Option<bool>,
 }
 
+/// Ruta del archivo de configuracion: junto al ejecutable (modo portable,
+/// no en %APPDATA%).
 pub(crate) fn config_path() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("boveda")
-        .join(CONFIG_FILE)
+    crate::paths::exe_dir_from_system()
+        .map(|d| d.join(CONFIG_FILE))
+        .unwrap_or_else(|| PathBuf::from(CONFIG_FILE))
 }
 
 pub(crate) fn load_config() -> Config {
