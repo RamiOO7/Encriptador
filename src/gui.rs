@@ -4,10 +4,10 @@
 //! nunca `rpassword`/stdin y nunca mantiene la contraseña en `String` plano persistente.
 
 use crate::core::{
-    add_with_key, get_with_key, init_with_password, list_downloads, load_config,
-    lockout_delay_secs, open_file, passwd_with_password, read_vault_key, remove_download,
-    rm_with_key, show_in_folder, validate_safe_name, AutoLock, Config, DownloadFile, Entry, Vault,
-    MIN_PASS_LEN,
+    add_with_key, get_with_key, init_with_password, is_dangerous_extension, list_downloads,
+    load_config, lockout_delay_secs, open_file, passwd_with_password, read_vault_key,
+    remove_download, rm_with_key, show_in_folder, validate_safe_name, AutoLock, Config,
+    DownloadFile, Entry, Vault, MIN_PASS_LEN,
 };
 use crate::paths::{downloads_boveda_dir, ensure_blocked_files_file, vault_dir_from};
 use anyhow::{bail, Result};
@@ -125,6 +125,9 @@ pub(crate) struct BovedaApp {
     downloads: Vec<DownloadFile>,
     selected_download: Option<String>,
 
+    // Apertura pendiente de confirmación (archivo potencialmente peligroso).
+    pending_open: Option<PathBuf>,
+
     // Archivos seleccionados (selección múltiple).
     selected_files: Vec<String>,
 
@@ -177,6 +180,7 @@ impl Default for BovedaApp {
             downloads: Vec::new(),
             selected_download: None,
             selected_files: Vec::new(),
+            pending_open: None,
             blocked_files_error: None,
             change_old_password: Zeroizing::new(String::new()),
             change_new_password: Zeroizing::new(String::new()),
@@ -1073,6 +1077,7 @@ impl BovedaApp {
     }
 
     /// Abre el archivo de descarga seleccionado con la aplicación predeterminada.
+    /// Si es un ejecutable/script (extensión peligrosa) pide confirmación primero.
     fn do_open_download(&mut self) {
         let Some(rel) = self.selected_download.clone() else {
             return;
@@ -1082,8 +1087,64 @@ impl BovedaApp {
             return;
         }
         let path = downloads_boveda_dir().join(rel);
+        if is_dangerous_extension(&path) {
+            self.pending_open = Some(path);
+            return;
+        }
         if let Err(e) = open_file(&path) {
             self.set_status(&format!("No se pudo abrir el archivo: {e}"), true);
+        }
+    }
+
+    /// Diálogo modal de confirmación para abrir un archivo potencialmente
+    /// peligroso (ejecutable o script). Se muestra hasta que el usuario
+    /// acepta o cancela; si acepta, se abre el archivo.
+    fn draw_confirm_open_modal(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.pending_open.as_ref().cloned() else {
+            return;
+        };
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+
+        let mut abrir = false;
+        let mut cancelar = false;
+        egui::Window::new("Confirmar apertura")
+            .collapsible(false)
+            .resizable(false)
+            .title_bar(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "¿Abrir \"{name}\"?\nEs un ejecutable o script y podría no ser seguro."
+                        ))
+                        .strong(),
+                    );
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Sí, abrir").clicked() {
+                            abrir = true;
+                        }
+                        if ui.button("No").clicked() {
+                            cancelar = true;
+                        }
+                    });
+                });
+            });
+
+        if abrir || cancelar {
+            self.pending_open = None;
+        }
+        if abrir {
+            if let Err(e) = open_file(&path) {
+                self.set_status(&format!("No se pudo abrir el archivo: {e}"), true);
+            } else {
+                self.set_status(&format!("Abierto: {name}"), false);
+            }
         }
     }
 
@@ -1618,6 +1679,11 @@ impl eframe::App for BovedaApp {
                 self.new_file_path = Some(path);
                 self.do_add_file();
             }
+        }
+
+        // Diálogo de confirmación para abrir archivo potencialmente peligroso.
+        if self.pending_open.is_some() {
+            self.draw_confirm_open_modal(ctx);
         }
 
         // Fondo general claro y colorido para toda la ventana.

@@ -11,9 +11,16 @@ mod paths;
 
 use anyhow::{bail, Context, Result};
 use clap::{ArgAction, CommandFactory, Parser, Subcommand};
-use std::{fs, io, path::{Path, PathBuf}, thread, time::Duration};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    thread,
+    time::Duration,
+};
 
-use crate::core::{get_vault_path, load_config, Config, AUTO_LOCK_DEFAULT_SECS, print_info, print_success};
+use crate::core::{
+    get_vault_path, load_config, print_info, print_success, Config, AUTO_LOCK_DEFAULT_SECS,
+};
 use crate::gui::BovedaApp;
 
 #[derive(Parser)]

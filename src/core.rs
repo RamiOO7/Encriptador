@@ -1506,16 +1506,48 @@ pub(crate) fn remove_download(dir: &Path, rel_path: &str) -> Result<()> {
 }
 
 /// Abre un archivo con la aplicación predeterminada del sistema.
+/// En Windows usa `ShellExecuteW` (más integrado que lanzar `explorer`).
 pub(crate) fn open_file(path: &Path) -> Result<()> {
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("explorer").arg(path).spawn()?;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        // SW_SHOWNORMAL = 1
+        let mut wide: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
+        wide.push(0);
+        let ret = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                wide.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            )
+        };
+        if (ret as i32) > 32 {
+            Ok(())
+        } else {
+            bail!("No se pudo abrir el archivo (ShellExecuteW devolvió {ret:?})")
+        }
     }
     #[cfg(not(target_os = "windows"))]
     {
         std::process::Command::new("xdg-open").arg(path).spawn()?;
+        Ok(())
     }
-    Ok(())
+}
+
+/// Devuelve `true` si la extensión del archivo es de un ejecutable o script
+/// que requiere confirmación antes de abrirse.
+pub(crate) fn is_dangerous_extension(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase()
+            .as_str(),
+        "exe" | "bat" | "cmd" | "ps1" | "vbs" | "js" | "lnk" | "scr" | "msi" | "com"
+    )
 }
 
 /// Muestra el archivo en el explorador de archivos (Windows lo selecciona).
