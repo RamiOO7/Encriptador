@@ -338,6 +338,17 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Crea una copia de seguridad `.bak` de `path` antes de que se sobreescriba,
+/// solo si el archivo ya existe. Se usa para `index.enc` y `vault.meta` para
+/// poder recuperar la versión anterior si la reescritura falla o queda corrupta.
+fn backup_before_write(path: &Path) -> Result<()> {
+    if path.exists() {
+        let bak = path.with_extension("bak");
+        fs::copy(path, &bak)?;
+    }
+    Ok(())
+}
+
 /// Contraseña por variable de entorno: SOLO en builds de test (no en el ejecutable real,
 /// porque las variables de entorno las heredan los procesos hijos).
 #[cfg(test)]
@@ -678,7 +689,9 @@ impl Vault {
     pub(crate) fn save_index(&self) -> Result<()> {
         let plain = serde_json::to_vec(&self.index)?;
         let enc = seal(&*self.index_key()?, &plain)?;
-        write_atomic(&self.dir.join("index.enc"), &enc)
+        let index_path = self.dir.join("index.enc");
+        backup_before_write(&index_path)?;
+        write_atomic(&index_path, &enc)
     }
 
     /// Abre la bóveda con una clave ya derivada (sin interacción de consola).
@@ -1306,7 +1319,9 @@ pub(crate) fn passwd_with_password(
         meta_old.t_cost,
         meta_old.p_cost,
     )?;
-    write_atomic(&dir.join("vault.meta"), &serde_json::to_vec_pretty(&meta)?)?;
+    let meta_path = dir.join("vault.meta");
+    backup_before_write(&meta_path)?;
+    write_atomic(&meta_path, &serde_json::to_vec_pretty(&meta)?)?;
 
     print_success(config, "Contraseña cambiada.");
     Ok(())

@@ -11,9 +11,9 @@ mod paths;
 
 use anyhow::{bail, Context, Result};
 use clap::{ArgAction, CommandFactory, Parser, Subcommand};
-use std::{io, path::PathBuf, thread, time::Duration};
+use std::{fs, io, path::{Path, PathBuf}, thread, time::Duration};
 
-use crate::core::{get_vault_path, load_config, Config, AUTO_LOCK_DEFAULT_SECS};
+use crate::core::{get_vault_path, load_config, Config, AUTO_LOCK_DEFAULT_SECS, print_info, print_success};
 use crate::gui::BovedaApp;
 
 #[derive(Parser)]
@@ -88,6 +88,11 @@ enum Cmd {
     Config {
         #[command(subcommand)]
         action: ConfigAction,
+    },
+    /// Crea una copia de seguridad de la bóveda en una carpeta destino
+    Backup {
+        /// Carpeta destino de la copia de seguridad
+        destino: PathBuf,
     },
     /// Genera autocompletado para shell
     Completions {
@@ -197,6 +202,7 @@ fn main() -> Result<()> {
         Cmd::Passwd => core::cmd_passwd(&vault_path, &config, dry_run),
         Cmd::Verify => core::cmd_verify(&vault_path, &config),
         Cmd::Config { action } => cmd_config(action, &mut config),
+        Cmd::Backup { destino } => cmd_backup(&vault_path, &destino, &config, dry_run),
         Cmd::Completions { shell } => cmd_completions(shell),
     }
 }
@@ -271,6 +277,64 @@ fn cmd_config(action: ConfigAction, config: &mut Config) -> Result<()> {
             core::print_success(config, "Configuración restablecida a valores por defecto");
         }
     }
+    Ok(())
+}
+
+/// Crea una copia de seguridad de la bóveda (vault.meta, index.enc y blobs)
+/// en una carpeta destino. No copia el fichero de bloqueo (.lock), que es
+/// transitorio y se recrea solo.
+fn cmd_backup(dir: &Path, destino: &Path, config: &Config, dry_run: bool) -> Result<()> {
+    if !dir.join("vault.meta").exists() {
+        bail!("No hay bóveda en {dir:?}; ejecute 'init' primero.");
+    }
+
+    // Recopilar los archivos que forman la bóveda (sin el .lock, transitorio).
+    let mut files: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name_s = name.to_string_lossy();
+        if name_s == "vault.meta" || name_s == "index.enc" || name_s.ends_with(".blob") {
+            files.push(entry.path());
+        }
+    }
+
+    if dry_run {
+        print_info(
+            config,
+            &format!(
+                "[DRY-RUN] Se copiarían {} archivo(s) a {}",
+                files.len(),
+                destino.display()
+            ),
+        );
+        for f in &files {
+            print_info(
+                config,
+                &format!(
+                    "  {} -> {}",
+                    f.display(),
+                    destino.join(f.file_name().unwrap()).display()
+                ),
+            );
+        }
+        return Ok(());
+    }
+
+    fs::create_dir_all(destino)?;
+    for src in &files {
+        let dst = destino.join(src.file_name().unwrap());
+        fs::copy(src, &dst)?;
+    }
+
+    print_success(
+        config,
+        &format!(
+            "Copia de seguridad de {} archivo(s) en {}",
+            files.len(),
+            destino.display()
+        ),
+    );
     Ok(())
 }
 
