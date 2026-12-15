@@ -1505,6 +1505,25 @@ pub(crate) fn remove_download(dir: &Path, rel_path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Vacía la carpeta de descargas `Descargas_Boveda` eliminando todos los archivos
+/// que contiene (no subcarpetas). Los archivos descifrados no deben quedar
+/// sin cifrar cuando la bóveda se bloquea o se cierra la app.
+/// Devuelve el número de archivos que no se pudieron eliminar (quedan sin cifrar).
+pub(crate) fn empty_downloads_dir(dir: &Path) -> Result<u64> {
+    let mut remaining = 0u64;
+    if !dir.exists() {
+        return Ok(0);
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_file() && fs::remove_file(&path).is_err() {
+            remaining += 1;
+        }
+    }
+    Ok(remaining)
+}
+
 /// Abre un archivo con la aplicación predeterminada del sistema.
 /// En Windows usa `ShellExecuteW` (más integrado que lanzar `explorer`).
 pub(crate) fn open_file(path: &Path) -> Result<()> {

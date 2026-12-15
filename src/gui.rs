@@ -4,10 +4,10 @@
 //! nunca `rpassword`/stdin y nunca mantiene la contraseña en `String` plano persistente.
 
 use crate::core::{
-    add_with_key, get_with_key, init_with_password, is_dangerous_extension, list_downloads,
-    load_config, lockout_delay_secs, open_file, passwd_with_password, read_vault_key,
-    remove_download, rm_with_key, show_in_folder, validate_safe_name, AutoLock, Config,
-    DownloadFile, Entry, Vault, MIN_PASS_LEN,
+    add_with_key, empty_downloads_dir, get_with_key, init_with_password, is_dangerous_extension,
+    list_downloads, load_config, lockout_delay_secs, open_file, passwd_with_password,
+    read_vault_key, remove_download, rm_with_key, show_in_folder, validate_safe_name, AutoLock,
+    Config, DownloadFile, Entry, Vault, MIN_PASS_LEN,
 };
 use crate::paths::{downloads_boveda_dir, ensure_blocked_files_file, vault_dir_from};
 use anyhow::{bail, Result};
@@ -134,6 +134,10 @@ pub(crate) struct BovedaApp {
     // Aviso si no se pudo crear ARCHIVOS_BLOQUEADOS.txt al arrancar.
     blocked_files_error: Option<String>,
 
+    // Archivos que quedaron sin cifrar en Descargas_Boveda tras vaciarla al
+    // bloquear/cerrar la bóveda. Si es > 0, se muestra un aviso en pantalla.
+    downloads_left: u64,
+
     // Cambio de contraseña (pantalla dedicada).
     change_old_password: Zeroizing<String>,
     change_new_password: Zeroizing<String>,
@@ -182,6 +186,7 @@ impl Default for BovedaApp {
             selected_files: Vec::new(),
             pending_open: None,
             blocked_files_error: None,
+            downloads_left: 0,
             change_old_password: Zeroizing::new(String::new()),
             change_new_password: Zeroizing::new(String::new()),
             change_new_confirm: Zeroizing::new(String::new()),
@@ -373,6 +378,17 @@ impl BovedaApp {
                         if let Some(err) = &self.blocked_files_error {
                             ui.add_space(8.0);
                             ui.colored_label(COLOR_ADVERTENCIA, err);
+                        }
+
+                        if self.downloads_left > 0 {
+                            ui.add_space(8.0);
+                            ui.colored_label(
+                                COLOR_ADVERTENCIA,
+                                format!(
+                                    "Quedan {} archivo(s) sin cifrar en Descargas_Boveda.",
+                                    self.downloads_left
+                                ),
+                            );
                         }
 
                         ui.add_space(22.0);
@@ -629,11 +645,30 @@ impl BovedaApp {
         self.selected_download = None;
         self.auto_lock_blocked = true;
 
+        // Vaciar Descargas_Boveda: los archivos descifrados no deben quedar
+        // sin cifrar cuando la bóveda se bloquea.
+        match empty_downloads_dir(&downloads_boveda_dir()) {
+            Ok(0) => {}
+            Ok(remaining) => {
+                self.downloads_left = remaining;
+                self.set_status(
+                    &format!("Quedan {remaining} archivo(s) sin cifrar en Descargas_Boveda."),
+                    false,
+                );
+            }
+            Err(e) => {
+                self.downloads_left = 0;
+                self.set_status(&format!("No se pudo vaciar Descargas_Boveda: {e}"), true);
+            }
+        }
+
         // Limpiar estado de egui: memoria y todo el historial de deshacer de
         // los campos de edición (para no dejar rastros de contraseña en pantalla).
         ctx.memory_mut(|mem| mem.data.clear());
 
-        self.set_status(motivo, false);
+        if self.downloads_left == 0 {
+            self.set_status(motivo, false);
+        }
     }
 
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -1616,6 +1651,12 @@ impl BovedaApp {
 }
 
 impl eframe::App for BovedaApp {
+    /// Al cerrar la app, vaciar Descargas_Boveda para que no queden archivos
+    /// descifrados sin cifrar. No hay UI que mostrar aquí; se hace en silencio.
+    fn on_exit(&mut self, _ctx: Option<&eframe::glow::Context>) {
+        let _ = empty_downloads_dir(&downloads_boveda_dir());
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_worker(ctx);
 
