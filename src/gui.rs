@@ -13,6 +13,7 @@ use crate::core::{
 use crate::paths::{downloads_boveda_dir, ensure_blocked_files_file, vault_dir_from};
 use anyhow::{bail, Result};
 use eframe::egui;
+use image::GenericImageView;
 use indicatif::HumanBytes;
 use rfd::FileDialog;
 use std::path::PathBuf;
@@ -2234,8 +2235,26 @@ impl BovedaApp {
         .map_err(|e| anyhow::anyhow!("Error iniciando GUI: {e}"))
     }
 
-    /// Icono de la ventana: fondo índigo con un candado blanco simplificado.
+    /// Icono de la ventana: carga un PNG propio embebido (`resources/icon.png`).
+    /// Si falla la carga, usa un candado índigo generado por código como respaldo.
     fn app_icon() -> egui::IconData {
+        if let Some(icon) = Self::load_icon_png() {
+            return icon;
+        }
+        Self::app_icon_fallback()
+    }
+
+    /// Carga el icono desde el PNG embebido en tiempo de compilación.
+    fn load_icon_png() -> Option<egui::IconData> {
+        let bytes = include_bytes!("../resources/icon.png").as_slice();
+        let img = image::load_from_memory(bytes).ok()?;
+        let rgba = img.to_rgba8().into_raw();
+        let (width, height) = img.dimensions();
+        Some(egui::IconData { rgba, width, height })
+    }
+
+    /// Icono de respaldo: fondo índigo con un candado blanco simplificado.
+    fn app_icon_fallback() -> egui::IconData {
         const SIZE: u32 = 32;
         let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
         let indigo = [79u8, 70, 229, 255];
