@@ -16,6 +16,10 @@ use indicatif::HumanBytes;
 use rfd::FileDialog;
 use std::path::PathBuf;
 use std::sync::mpsc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use std::thread;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
@@ -136,8 +140,13 @@ pub(crate) struct BovedaApp {
     change_new_confirm_buffer: String,
 
     // Auto-bloqueo ya disparó (bóveda bloqueada por inactividad): no reiniciar el
-    // temporizador hasta que el usuario desbloquee explícitamente.
+    // temporizador hasta que el usuario desbloquee explícamente.
     auto_lock_blocked: bool,
+
+    // Hilo vigilante para ventanas minimizadas: comparte la última actividad
+    // con el hilo de la GUI y señala cuándo debe bloquearse.
+    watchdog_last_activity: Arc<Mutex<Instant>>,
+    watchdog_should_lock: Arc<AtomicBool>,
 
     // Configuración de la app (verbosidad, progreso, interactividad...).
     config: Config,
@@ -176,6 +185,8 @@ impl Default for BovedaApp {
             change_new_buffer: String::new(),
             change_new_confirm_buffer: String::new(),
             auto_lock_blocked: false,
+            watchdog_last_activity: Arc::new(Mutex::new(Instant::now())),
+            watchdog_should_lock: Arc::new(AtomicBool::new(false)),
             config: Config::default(),
         }
     }
@@ -479,7 +490,8 @@ impl BovedaApp {
                         {
                             self.password = Zeroizing::new(self.password_buffer.clone());
                             if confirm {
-                                self.password_confirm = Zeroizing::new(self.password_confirm_buffer.clone());
+                                self.password_confirm =
+                                    Zeroizing::new(self.password_confirm_buffer.clone());
                             }
                             submitted = true;
                         }
@@ -590,6 +602,7 @@ impl BovedaApp {
         self.failed_attempts = 0;
         self.locked_until = None;
         self.auto_lock_blocked = false;
+        self.watchdog_should_lock.store(false, Ordering::SeqCst);
         self.screen = Screen::Main;
         self.selected_files.clear();
         self.reload_files();
@@ -597,11 +610,35 @@ impl BovedaApp {
         Ok(())
     }
 
+    /// Bloquea la bóveda de forma centralizada: zeroiza clave y contraseña,
+    /// vacía lista y selección, limpia descargas y el estado de egui (memoria e
+    /// historial de deshacer de los TextEdit), y muestra el motivo dado.
+    /// Se usa tanto desde el botón "Bloquear" como desde el auto-bloqueo por
+    /// inactividad y desde el hilo vigilante de ventanas minimizadas.
+    fn lock_now(&mut self, ctx: &egui::Context, motivo: &str) {
+        self.vault_key = None;
+        self.screen = Screen::Start;
+        self.files.clear();
+        self.selected_files.clear();
+        self.clear_password_fields();
+        self.downloads.clear();
+        self.selected_download = None;
+        self.auto_lock_blocked = true;
+
+        // Limpiar estado de egui: memoria y todo el historial de deshacer de
+        // los campos de edición (para no dejar rastros de contraseña en pantalla).
+        ctx.memory_mut(|mem| mem.data.clear());
+
+        self.set_status(motivo, false);
+    }
+
+    // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     // Pantalla principal (bóveda desbloqueada)
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-    fn draw_main_screen(&mut self, ui: &mut egui::Ui) {
+    fn draw_main_screen(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         // Header con fondo de color primario y efecto de tarjeta
         egui::Frame::none()
             .fill(COLOR_PRIMARIO)
@@ -625,12 +662,7 @@ impl BovedaApp {
                     .fill(COLOR_PRIMARIO_HOVER)
                     .min_size(egui::Vec2::new(100.0, 38.0));
                     if ui.add(btn_bloquear).clicked() {
-                        self.vault_key = None;
-                        self.screen = Screen::Start;
-                        self.files.clear();
-                        self.selected_files.clear();
-                        self.clear_password_fields();
-                        self.clear_status();
+                        self.lock_now(ctx, "Bóveda bloqueada.");
                     }
                     ui.add_space(12.0);
                     ui.label(
@@ -1483,6 +1515,25 @@ impl BovedaApp {
             None
         };
 
+        // Estado compartido entre el hilo de la GUI y el hilo vigilante de
+        // ventanas minimizadas (auto-bloqueo por inactividad).
+        let watchdog_last_activity = Arc::new(Mutex::new(Instant::now()));
+        let watchdog_should_lock = Arc::new(AtomicBool::new(false));
+
+        // Hilo vigilante: bloquea la bóveda tras `auto_lock_secs` de inactividad,
+        // también cuando la ventana está minimizada y egui no recibe eventos.
+        if auto_lock_secs > 0 {
+            let wd_last = Arc::clone(&watchdog_last_activity);
+            let wd_should = Arc::clone(&watchdog_should_lock);
+            thread::spawn(move || loop {
+                thread::sleep(Duration::from_secs(1));
+                let last = *wd_last.lock().unwrap();
+                if last.elapsed() >= Duration::from_secs(auto_lock_secs) {
+                    wd_should.store(true, Ordering::SeqCst);
+                }
+            });
+        }
+
         let native_options = eframe::NativeOptions::default();
         eframe::run_native(
             "Bóveda Cifrada",
@@ -1493,6 +1544,8 @@ impl BovedaApp {
                     auto_lock,
                     blocked_files_error,
                     config,
+                    watchdog_last_activity: Arc::clone(&watchdog_last_activity),
+                    watchdog_should_lock: Arc::clone(&watchdog_should_lock),
                     ..Default::default()
                 }))
             }),
@@ -1524,21 +1577,19 @@ impl eframe::App for BovedaApp {
                 });
                 if has_input {
                     al.record_activity();
+                    *self.watchdog_last_activity.lock().unwrap() = Instant::now();
+                    self.watchdog_should_lock.store(false, Ordering::SeqCst);
                 }
             }
         }
 
-        // Auto-bloqueo por inactividad: bloquea de verdad al llegar a 0.
-        if let Some(al) = &self.auto_lock {
-            if self.vault_key.is_some() && al.should_lock() {
-                self.vault_key = None;
-                self.screen = Screen::Start;
-                self.files.clear();
-                self.selected_files.clear();
-                self.clear_password_fields();
-                self.auto_lock_blocked = true;
-                self.set_status("Bóveda bloqueada por inactividad", false);
-            }
+        // Auto-bloqueo por inactividad: bloquea de verdad al llegar a 0, ya sea por el
+        // temporizador de egui o por el hilo vigilante (ventana minimizada).
+        let watchdog_lock = self.watchdog_should_lock.load(Ordering::SeqCst);
+        if self.vault_key.is_some()
+            && (watchdog_lock || self.auto_lock.as_ref().is_some_and(|al| al.should_lock()))
+        {
+            self.lock_now(ctx, "Bóveda bloqueada por inactividad");
         }
 
         // Repintado: cada segundo mientras hay clave y auto-bloqueo activo (cuenta atrás visible).
@@ -1596,7 +1647,7 @@ impl eframe::App for BovedaApp {
                         }
                     }
                 }
-                Screen::Main => self.draw_main_screen(ui),
+                Screen::Main => self.draw_main_screen(ctx, ui),
                 Screen::Downloads => self.draw_downloads_screen(ui),
                 Screen::ChangePassword => self.draw_change_password_screen(ui),
             });

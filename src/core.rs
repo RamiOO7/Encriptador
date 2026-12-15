@@ -447,10 +447,7 @@ impl VaultLock {
                             .source()
                             .and_then(|src| src.downcast_ref::<io::Error>())
                             .is_some_and(|io_err| io_err.kind() == io::ErrorKind::WouldBlock)
-                            || e
-                                .to_string()
-                                .to_lowercase()
-                                .contains("would block");
+                            || e.to_string().to_lowercase().contains("would block");
                         if is_wouldblock {
                             if start.elapsed() >= timeout {
                                 bail!(
@@ -2206,7 +2203,7 @@ mod tests {
         {
             let _v1 = VaultLock::acquire(tmp.path()).unwrap();
         } // _v1 se droppea aquí y libera el bloqueo
-        // Tras soltar, se puede adquirir de nuevo.
+          // Tras soltar, se puede adquirir de nuevo.
         let _v2 = VaultLock::acquire(tmp.path()).unwrap();
     }
 
