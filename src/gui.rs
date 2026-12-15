@@ -6,10 +6,9 @@
 use crate::core::{
     add_with_key, empty_downloads_dir, get_with_key, init_with_password, is_dangerous_extension,
     list_downloads, load_config, lockout_delay_secs, open_file, passwd_with_password,
-    politica_vaciar_descargas, politica_vaciar_descargas_autolock, read_vault_key,
-    remove_download, rm_with_key, save_config, show_in_folder, validate_safe_name,
-    verify_with_key, AutoLock, Config, DownloadFile, Entry, VaciarDescargas, Vault,
-    AUTO_LOCK_DEFAULT_SECS, MIN_PASS_LEN,
+    politica_vaciar_descargas, politica_vaciar_descargas_autolock, read_vault_key, remove_download,
+    rm_with_key, save_config, show_in_folder, validate_safe_name, verify_with_key, AutoLock,
+    Config, DownloadFile, Entry, VaciarDescargas, Vault, AUTO_LOCK_DEFAULT_SECS, MIN_PASS_LEN,
 };
 use crate::paths::{downloads_boveda_dir, ensure_blocked_files_file, vault_dir_from};
 use anyhow::{bail, Result};
@@ -2117,10 +2116,7 @@ impl BovedaApp {
                         ui.add_space(12.0);
 
                         // Política de vaciado al bloquear por inactividad (auto-bloqueo).
-                        let antes_auto = self
-                            .config
-                            .vaciar_descargas_autolock
-                            .unwrap_or_default();
+                        let antes_auto = self.config.vaciar_descargas_autolock.unwrap_or_default();
                         let mut politica_auto = antes_auto;
                         ui.label(
                             egui::RichText::new(
@@ -2137,7 +2133,11 @@ impl BovedaApp {
                                     VaciarDescargas::Siempre,
                                     "Siempre",
                                 );
-                                ui.selectable_value(&mut politica_auto, VaciarDescargas::Nunca, "Nunca");
+                                ui.selectable_value(
+                                    &mut politica_auto,
+                                    VaciarDescargas::Nunca,
+                                    "Nunca",
+                                );
                                 ui.selectable_value(
                                     &mut politica_auto,
                                     VaciarDescargas::Preguntar,
@@ -2302,7 +2302,11 @@ impl BovedaApp {
         let img = image::load_from_memory(bytes).ok()?;
         let rgba = img.to_rgba8().into_raw();
         let (width, height) = img.dimensions();
-        Some(egui::IconData { rgba, width, height })
+        Some(egui::IconData {
+            rgba,
+            width,
+            height,
+        })
     }
 
     /// Icono de respaldo: fondo índigo con un candado blanco simplificado.
@@ -2364,13 +2368,12 @@ impl eframe::App for BovedaApp {
             if !self.auto_lock_blocked {
                 let has_input = ctx.input(|i| {
                     i.raw.events.iter().any(|e| {
-                        !matches!(
-                            e,
-                            egui::Event::PointerMoved(_) | egui::Event::Touch { .. }
-                        )
-                    }) || i.raw.events.iter().any(|e| {
-                        matches!(e, egui::Event::MouseWheel { .. })
-                    })
+                        !matches!(e, egui::Event::PointerMoved(_) | egui::Event::Touch { .. })
+                    }) || i
+                        .raw
+                        .events
+                        .iter()
+                        .any(|e| matches!(e, egui::Event::MouseWheel { .. }))
                         || i.pointer.button_pressed(egui::PointerButton::Primary)
                         || i.pointer.button_pressed(egui::PointerButton::Secondary)
                         || i.pointer.button_pressed(egui::PointerButton::Middle)

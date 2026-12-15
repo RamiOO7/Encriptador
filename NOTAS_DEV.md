@@ -41,7 +41,7 @@ egui 0.29 + rfd 0.13).
 
 ## Restricciones respetadas
 - No se modificó el cifrado ni el formato de `vault.meta`/blobs.
-- Las 53 pruebas siguen verdes.
+- Las 52 pruebas siguen verdes.
 - Contraseñas y claves con `Zeroizing`, nunca `String` plano persistente.
 - UI en español, sin filtrar rutas completas ni datos sensibles, sin avisos
   duplicados ni falsos.
@@ -51,7 +51,7 @@ egui 0.29 + rfd 0.13).
 A. Pendientes de Tanda 5 que no se hicieron
 - A.1 Contraseña: nada de String plano persistente ni clones en cada fotograma; usar Zeroizing y borrar copias al bloquear; documentar el límite de egui (historial de edición de TextEdit). [HECHO] (campos Zeroizing en gui.rs y comentario documentando el límite de egui)
 - A.2 Sustituir el archivo .lock por std::fs::File::try_lock; tests: abrir dos veces falla con mensaje claro, y tras soltar el lock o morir el proceso se puede abrir otra vez. [HECHO] (commit 7284e52)
-- A.3 validate_safe_name: rechaza nombres reservados de Windows (CON, PRN, AUX, NUL, COM1-9, LPT1-9), ':' y punto o espacio final; tests. [SIN HACER]
+- A.3 validate_safe_name: rechaza nombres reservados de Windows (CON, PRN, AUX, NUL, COM1-9, LPT1-9), ':' y punto o espacio final; tests. [HECHO] (T9-1: ya existía con tests)
 
 B. Afirmaciones a corregir
 - B.4 Icono de ventana: implementado con ViewportBuilder::with_icon +
@@ -71,12 +71,12 @@ B. Afirmaciones a corregir
 - B.7 Comprobar que existen y funcionan: Extraer a Descargas_Boveda, Extraer en otra ruta, Abrir Descargas_Boveda, Vaciar, Eliminar con confirmación en ventana, Verificar integridad, Cambiar contraseña, buscador y ordenación. Tema oscuro por defecto con contraste AA. Se implementaron los modales de confirmación para Eliminar (bóveda) y Eliminar descarga, cableando pending_remove y pending_remove_download con do_remove_multiple / do_remove_download. [HECHO] (commit 7983876)
 
 C. Documentación honesta
-- C.8 README: estructura portable, cómo llevarla en pendrive, clave aleatoria envuelta (HKDF solo por archivo e índice), "si pierdes la contraseña no hay recuperación", borrado en pendrive/SSD no es seguro, límites conocidos. Quitar frases autoelogiosas. [SIN HACER]
+- C.8 README: estructura portable, cómo llevarla en pendrive, clave aleatoria envuelta (HKDF solo por archivo e índice), "si pierdes la contraseña no hay recuperación", borrado en pendrive/SSD no es seguro, límites conocidos. Quitar frases autoelogiosas. [HECHO] (T10-7: README completo para publicación en GitHub, commit b96362a)
 - C.9 NOTAS_DEV.md: estado real de cada punto (hecho, parcial, sin hacer), sin afirmar lo que no se ha verificado. [HECHO]
 
 D. Cierre
-- D.10 cargo fmt --check, clippy --all-targets -D warnings, test, cargo tree -d, build-release.ps1. Si cargo audit no está instalado, decirlo. [SIN HACER]
-- D.11 Decir qué NO se ha podido comprobar visualmente. [SIN HACER]
+- D.10 cargo fmt --check, clippy --all-targets -- -D warnings, test, cargo tree -d, cargo build --release -j 2, build-release.ps1. [HECHO] (T10-10): fmt aplicado y limpio; clippy 0 warnings; 52 tests pasan; cargo tree -d OK; build release OK (1m 03s, -j 2), dist/boveda.exe generado (10.7 MB). build-release.ps1 se corrigió: clippy requiere '--' antes de '-D warnings' para que el script corra. cargo audit NO está instalado en este entorno y no se pudo ejecutar (límite documentado en README y D.10).
+- D.11 Qué NO se ha podido comprobar visualmente [HECHO] (T10-11): la interfaz gráfica no se pudo probar en este entorno (no hay display disponible); el contraste del tema oscuro no está verificado a nivel AA; el comportamiento real en un pendrive/USB no se probó. Estos límites quedan documentados en README.md "Límites conocidos".
 
 ## Commits finales
 - f9f6a48 TANDA 7: README y verificaciones finales
