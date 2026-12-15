@@ -103,12 +103,15 @@ pub(crate) struct BovedaApp {
     auto_lock: Option<AutoLock>,
 
     // Formularios de contraseña.
-    // Los buffers String son solo de edición en pantalla; la contraseña real se
-    // guarda en Zeroizing y solo se sincroniza al enviar (no se clona cada frame).
+    // Los buffers de edición son Zeroizing para no dejar la contraseña en un
+    // String plano persistente. Nota: egui 0.29 mantiene su propio historial de
+    // deshacer/edición interno de cada TextEdit, por lo que no podemos garantizar
+    // que el texto escrito quede borrado de toda la memoria solo con estos buffers;
+    // esa es una limitación conocida de egui.
     password: Zeroizing<String>,
     password_confirm: Zeroizing<String>,
-    password_buffer: String,
-    password_confirm_buffer: String,
+    password_buffer: Zeroizing<String>,
+    password_confirm_buffer: Zeroizing<String>,
     password_visible: bool,
 
     // Estado de la UI
@@ -151,9 +154,9 @@ pub(crate) struct BovedaApp {
     change_old_password: Zeroizing<String>,
     change_new_password: Zeroizing<String>,
     change_new_confirm: Zeroizing<String>,
-    change_old_buffer: String,
-    change_new_buffer: String,
-    change_new_confirm_buffer: String,
+    change_old_buffer: Zeroizing<String>,
+    change_new_buffer: Zeroizing<String>,
+    change_new_confirm_buffer: Zeroizing<String>,
 
     // Auto-bloqueo ya disparó (bóveda bloqueada por inactividad): no reiniciar el
     // temporizador hasta que el usuario desbloquee explícamente.
@@ -179,8 +182,8 @@ impl Default for BovedaApp {
             auto_lock: None,
             password: Zeroizing::new(String::new()),
             password_confirm: Zeroizing::new(String::new()),
-            password_buffer: String::new(),
-            password_confirm_buffer: String::new(),
+            password_buffer: Zeroizing::new(String::new()),
+            password_confirm_buffer: Zeroizing::new(String::new()),
             password_visible: false,
             status_message: String::new(),
             status_is_error: false,
@@ -202,9 +205,9 @@ impl Default for BovedaApp {
             change_old_password: Zeroizing::new(String::new()),
             change_new_password: Zeroizing::new(String::new()),
             change_new_confirm: Zeroizing::new(String::new()),
-            change_old_buffer: String::new(),
-            change_new_buffer: String::new(),
-            change_new_confirm_buffer: String::new(),
+            change_old_buffer: Zeroizing::new(String::new()),
+            change_new_buffer: Zeroizing::new(String::new()),
+            change_new_confirm_buffer: Zeroizing::new(String::new()),
             auto_lock_blocked: false,
             watchdog_last_activity: Arc::new(Mutex::new(Instant::now())),
             watchdog_should_lock: Arc::new(AtomicBool::new(false)),
@@ -226,17 +229,19 @@ impl BovedaApp {
 
     /// Limpia todos los campos de contraseña (buffers de edición y Zeroizing)
     /// para no dejar huellas en memoria al cambiar de pantalla o bloquear.
+    /// Los buffers se reasignan con `Zeroizing::new` para que el Drop del
+    /// valor anterior zeroice la memoria (no solo vacíe el contenido lógico).
     fn clear_password_fields(&mut self) {
         self.password = Zeroizing::new(String::new());
         self.password_confirm = Zeroizing::new(String::new());
-        self.password_buffer.clear();
-        self.password_confirm_buffer.clear();
+        self.password_buffer = Zeroizing::new(String::new());
+        self.password_confirm_buffer = Zeroizing::new(String::new());
         self.change_old_password = Zeroizing::new(String::new());
         self.change_new_password = Zeroizing::new(String::new());
         self.change_new_confirm = Zeroizing::new(String::new());
-        self.change_old_buffer.clear();
-        self.change_new_buffer.clear();
-        self.change_new_confirm_buffer.clear();
+        self.change_old_buffer = Zeroizing::new(String::new());
+        self.change_new_buffer = Zeroizing::new(String::new());
+        self.change_new_confirm_buffer = Zeroizing::new(String::new());
     }
 
     /// Comprueba si hay mensajes del hilo de trabajo.
@@ -461,8 +466,8 @@ impl BovedaApp {
                         ui.label(egui::RichText::new(hint).color(COLOR_TEXTO_SUAVE).small());
                         ui.add_space(20.0);
 
-                        // Campo contraseña (edita el buffer directamente; no se clona
-                        // el Zeroizing en cada frame, solo al enviar).
+                        // Campo contraseña (edita el buffer Zeroizing directamente;
+                        // no se clona en cada fotograma, solo al enviar).
                         ui.horizontal(|ui| {
                             ui.label(
                                 egui::RichText::new("Contraseña:")
@@ -471,11 +476,11 @@ impl BovedaApp {
                                     .small(),
                             );
                             let text_edit = if self.password_visible {
-                                egui::TextEdit::singleline(&mut self.password_buffer)
+                                egui::TextEdit::singleline(&mut *self.password_buffer)
                                     .hint_text("Escribe la contraseña maestra")
                                     .text_color(COLOR_TEXTO)
                             } else {
-                                egui::TextEdit::singleline(&mut self.password_buffer)
+                                egui::TextEdit::singleline(&mut *self.password_buffer)
                                     .password(true)
                                     .hint_text("••••••••")
                                     .text_color(COLOR_TEXTO)
@@ -493,11 +498,11 @@ impl BovedaApp {
                                         .small(),
                                 );
                                 let text_edit = if self.password_visible {
-                                    egui::TextEdit::singleline(&mut self.password_confirm_buffer)
+                                    egui::TextEdit::singleline(&mut *self.password_confirm_buffer)
                                         .hint_text("Repite la contraseña")
                                         .text_color(COLOR_TEXTO)
                                 } else {
-                                    egui::TextEdit::singleline(&mut self.password_confirm_buffer)
+                                    egui::TextEdit::singleline(&mut *self.password_confirm_buffer)
                                         .password(true)
                                         .hint_text("••••••••")
                                         .text_color(COLOR_TEXTO)
@@ -520,10 +525,10 @@ impl BovedaApp {
                         if ui.add(btn_aceptar).clicked()
                             || ui.input(|i| i.key_pressed(egui::Key::Enter))
                         {
-                            self.password = Zeroizing::new(self.password_buffer.clone());
+                            self.password = Zeroizing::new(self.password_buffer.to_string());
                             if confirm {
                                 self.password_confirm =
-                                    Zeroizing::new(self.password_confirm_buffer.clone());
+                                    Zeroizing::new(self.password_confirm_buffer.to_string());
                             }
                             submitted = true;
                         }
@@ -1535,15 +1540,12 @@ impl BovedaApp {
                                     .color(COLOR_TEXTO)
                                     .small(),
                             );
-                            let mut text = String::new();
-                            text.push_str(&self.change_old_password);
                             let _response = ui.add(
-                                egui::TextEdit::singleline(&mut text)
+                                egui::TextEdit::singleline(&mut *self.change_old_buffer)
                                     .password(true)
                                     .hint_text("••••••••")
                                     .text_color(COLOR_TEXTO),
                             );
-                            self.change_old_password = Zeroizing::new(text);
                         });
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
@@ -1553,15 +1555,12 @@ impl BovedaApp {
                                     .color(COLOR_TEXTO)
                                     .small(),
                             );
-                            let mut text = String::new();
-                            text.push_str(&self.change_new_password);
                             let _response = ui.add(
-                                egui::TextEdit::singleline(&mut text)
+                                egui::TextEdit::singleline(&mut *self.change_new_buffer)
                                     .password(true)
                                     .hint_text("••••••••")
                                     .text_color(COLOR_TEXTO),
                             );
-                            self.change_new_password = Zeroizing::new(text);
                         });
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
@@ -1571,15 +1570,12 @@ impl BovedaApp {
                                     .color(COLOR_TEXTO)
                                     .small(),
                             );
-                            let mut text = String::new();
-                            text.push_str(&self.change_new_confirm);
                             let _response = ui.add(
-                                egui::TextEdit::singleline(&mut text)
+                                egui::TextEdit::singleline(&mut *self.change_new_confirm_buffer)
                                     .password(true)
                                     .hint_text("••••••••")
                                     .text_color(COLOR_TEXTO),
                             );
-                            self.change_new_confirm = Zeroizing::new(text);
                         });
 
                         ui.add_space(22.0);
