@@ -5,21 +5,21 @@ maestra única. Construida con Rust, eframe 0.29 + egui 0.29 + rfd 0.13.
 
 ## Características
 
-- Cifrado Argon2id (m=64 MiB, t=3, p=1) + AES-256-GCM por streaming en
-  bloques de 64 KiB, con HKDF-SHA256.
-- Sobrescritura atómica y copias `.bak` antes de reescribir `index.enc` y
+- Cifrado Argon2id (m=64 MiB, t=3, p=1) + AES-256-GCM por streaming en bloques
+  de 64 KiB, con HKDF-SHA256 para derivar claves.
+- Sobreescritura atómica y copias `.bak` antes de reescribir `index.enc` y
   `vault.meta`.
 - Cambio de contraseña sin recifrar los datos (re-envuelve la clave de bóveda).
 - Contraseñas y claves en memoria con `Zeroizing`, nunca `String` plano
-  persistente.
+  persistente (salvo el historial interno de edición de egui, que no podemos
+  borrar; ver Límites conocidos).
 - Bloqueo centralizado: botón "Bloquear", auto-bloqueo por inactividad
   (10 min por defecto, 0 = desactivado) y hilo vigilante para ventanas
   minimizadas.
 - Al bloquear o cerrar la app se vacía `Descargas_Boveda` para no dejar
   archivos descifrados sin cifrar, con aviso si quedan sobrantes.
 - Apertura de archivos mediante `ShellExecuteW` con confirmación para
-  extensiones potencialmente peligrosas (exe, bat, cmd, ps1, vbs, js, lnk,
-  scr, msi, com).
+  extensiones potencialmente peligrosas.
 - Modo portable: configuración y datos junto al ejecutable (no %APPDATA%).
 - Copia de seguridad CLI: `backup <destino>` (con `--dry-run`).
 - Autocompletado de shell: `completions <shell>`.
@@ -27,9 +27,34 @@ maestra única. Construida con Rust, eframe 0.29 + egui 0.29 + rfd 0.13.
   tiempo de auto-bloqueo ajustable.
 - Panic hook con diálogo genérico y log sin datos sensibles.
 
+## Formato y seguridad
+
+- No se modifica el formato de cifrado ni `vault.meta`/blobs.
+- Cada archivo se cifra con una clave distinta derivada con HKDF-SHA256, y
+  esa clave se envuelve con la clave maestra de la bóveda.
+- La contraseña maestra nunca se guarda en disco: solo se deriva la clave de
+  bóveda en memoria al desbloquear.
+- **Si pierdes la contraseña maestra, no hay forma de recuperar los datos.**
+  No hay puerta trasera ni mecanismo de recuperación.
+
+## Estructura portable y uso en pendrive
+
+La aplicación es portable: el ejecutable, la configuración y la carpeta de
+datos (`boveda_datos`) viven junto al `.exe`, sin usar `%APPDATA%`. Puedes
+copiar toda la carpeta a un pendrive y ejecutarla desde allí.
+
+Consideraciones al usar un pendrive o SSD:
+
+- El borrado seguro **no es fiable** en pendrives y SSD: el wear leveling, la
+  sobreaprovisionamiento y el remaneo de bloques pueden dejar copias de los
+  datos en celdas no accesibles por sobreescritura. No confíes en el borrado
+  criptográfico de archivos sobre estos medios.
+- Los archivos descifrados en `Descargas_Boveda` quedan en el medio hasta que
+  se vacíen la carpeta. Vacía la carpeta antes de desconectar el pendrive.
+
 ## Requisitos
 
-- Rust toolchain estable (probado con Rust 1.100.1).
+- Rust toolchain estable.
 - En Windows: objetivo de compilación nativo.
 
 ## Compilación
@@ -69,12 +94,18 @@ ejecutable (`boveda_datos`).
 Opciones globales: `-d <carpeta>`, `--dry-run`, `-v`, `--quiet`,
 `--no-progress`, `--no-interactive`, `--gui`.
 
-## Seguridad
+## Límites conocidos
 
-- No se modifica el formato de cifrado ni `vault.meta`/blobs.
-- Las contraseñas y claves se manejan con `Zeroizing`.
-- La interfaz muestra mensajes en español, sin filtrar rutas completas ni
-  datos sensibles, y sin avisos duplicados ni falsos.
+- `cargo audit` no está instalado en el entorno de desarrollo y no se pudo
+  ejecutar.
+- La interfaz gráfica no se ha podido comprobar visualmente en este entorno
+  (no hay display disponible); el contraste del tema oscuro no está verificado
+  a nivel AA.
+- egui 0.29 mantiene su propio historial de deshogo/edición interno de cada
+  `TextEdit`, por lo que la contraseña escrita puede permanecer en la memoria
+  de egui aunque los buffers de la app se borren con `Zeroizing`.
+- El auto-bloqueo por inactividad solo cuenta pulsaciones de teclado y clics;
+  el mero movimiento del ratón no reinicia el temporizador.
 
 ## Verificaciones
 
@@ -89,4 +120,4 @@ El script de publicación para Windows es `build-release.ps1`.
 
 ## Licencia
 
-MIT OR Apache-2.0.
+MIT. Véase `LICENSE`.
