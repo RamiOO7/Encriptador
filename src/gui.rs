@@ -1747,11 +1747,22 @@ impl BovedaApp {
                         if style_btn(ui, "🔄 Actualizar", COLOR_PRIMARIO) {
                             self.reload_downloads();
                         }
+                        if style_btn(ui, "🗑 Vaciar carpeta", COLOR_ERROR) {
+                            self.vaciar_descargas_ahora();
+                            self.reload_downloads();
+                        }
                         if style_btn(ui, "⬇ Abrir seleccionado", COLOR_PRIMARIO) {
                             self.do_open_download();
                         }
                         if style_btn(ui, "📂 Mostrar en carpeta", COLOR_PRIMARIO) {
                             self.do_show_in_download();
+                        }
+                        if style_btn(ui, "📁 Abrir carpeta Descargas_Boveda", COLOR_PRIMARIO) {
+                            if let Err(e) = open_file(&downloads_boveda_dir()) {
+                                self.set_status(&format!("No se pudo abrir la carpeta: {e}"), true);
+                            } else {
+                                self.set_status("Carpeta Descargas_Boveda abierta.", false);
+                            }
                         }
                         if style_btn(ui, "🗑 Eliminar descarga", COLOR_ERROR) {
                             if let Some(rel) = &self.selected_download {
