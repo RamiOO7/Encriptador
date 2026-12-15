@@ -47,13 +47,26 @@ egui 0.29 + rfd 0.13).
 - UI en español, sin filtrar rutas completas ni datos sensibles, sin avisos
   duplicados ni falsos.
 
-## ¿Qué no se pudo comprobar visualmente?
-- La interfaz gráfica (eframe/egui) no se pudo lanzar ni capturar en este
-  entorno (no hay sesión de escritorio/display disponible), por lo que no se
-  verificó la apariencia real de: colores, tema oscuro, botones, tabla,
-  buscador, diálogos de confirmación, pánico ni el vaciado de descargas.
-- Se compila y los tests de lógica pasan, pero la validación visual de la GUI
-  queda pendiente de ejecución en un Windows con display.
+## Pendientes Tanda 8 (pendientes perdidos tras el compact y afirmaciones a corregir)
+
+A. Pendientes de Tanda 5 que no se hicieron
+- A.1 Contraseña: nada de String plano persistente ni clones en cada fotograma; usar Zeroizing y borrar copias al bloquear; documentar el límite de egui (historial de edición de TextEdit). [SIN HACER]
+- A.2 Sustituir el archivo .lock por std::fs::File::try_lock; tests: abrir dos veces falla con mensaje claro, y tras soltar el lock o morir el proceso se puede abrir otra vez. [SIN HACER]
+- A.3 validate_safe_name: rechaza nombres reservados de Windows (CON, PRN, AUX, NUL, COM1-9, LPT1-9), ':' y punto o espacio final; tests. [SIN HACER]
+
+B. Afirmaciones a corregir
+- B.4 Icono de ventana: eframe 0.29 sí tiene ViewportBuilder::with_icon y egui::IconData. Implementarlo (no marcar como "no soportado"). [SIN HACER]
+- B.5 Cargo.toml: mover clap_complete e indicatif a [dependencies]; declarar explícitamente features de windows-sys; quitar feature mlock y libc; quitar license o crear LICENSE. [SIN HACER]
+- B.6 Descargas: el vaciado automático al bloquear puede borrar archivos que el usuario está editando. Pedir confirmación (con lista de archivos) en bloqueo manual y al cerrar. Para auto-bloqueo, configurable en Ajustes (por defecto: avisa al volver a desbloquear y pregunta). Tests. [SIN HACER]
+- B.7 Comprobar que existen y funcionan: Extraer a Descargas_Boveda, Extraer en otra ruta, Abrir Descargas_Boveda, Vaciar, Eliminar con confirmación en ventana, Verificar integridad, Cambiar contraseña, buscador y ordenación. Tema oscuro por defecto con contraste AA. Implementar lo que falte. [PARCIAL / SIN HACER]
+
+C. Documentación honesta
+- C.8 README: estructura portable, cómo llevarla en pendrive, clave aleatoria envuelta (HKDF solo por archivo e índice), "si pierdes la contraseña no hay recuperación", borrado en pendrive/SSD no es seguro, límites conocidos. Quitar frases autoelogiosas. [SIN HACER]
+- C.9 NOTAS_DEV.md: estado real de cada punto (hecho, parcial, sin hacer), sin afirmar lo que no se ha verificado. [EN PROGRESO]
+
+D. Cierre
+- D.10 cargo fmt --check, clippy --all-targets -D warnings, test, cargo tree -d, build-release.ps1. Si cargo audit no está instalado, decirlo. [SIN HACER]
+- D.11 Decir qué NO se ha podido comprobar visualmente. [SIN HACER]
 
 ## Commits finales
 - f9f6a48 TANDA 7: README y verificaciones finales
