@@ -28,17 +28,16 @@ egui 0.29 + rfd 0.13).
   nombre/tamaño.
 - Punto 13: tiempo de auto-bloqueo ajustable en segundos (0 = desactivado),
   defecto 600 s (10 min).
-- Punto 14: icono de ventana NO implementado: eframe 0.29 no expone
-  `IconData`/`ViewportBuilder::icon` de forma directa en esta versión; se
-  deja el icono por defecto del sistema operativo.
+- Punto 14: icono de ventana implementado con
+  `ViewportBuilder::with_icon` + `egui::IconData` (commit 36176fb).
 
 ### TANDA 7 (limpieza y verificaciones)
 - Punto 15: borrados `build-release.bat` y `research_findings.json`.
 - Punto 16: `clap_complete` e `indicatif` ya estaban en `[dependencies]`.
-- Punto 17: `README.md`, `cargo fmt --check`, `cargo clippy --all-targets
-  -- --deny warnings`, `cargo test` (46 pasan), `cargo tree`,
-  `cargo build --release`. `cargo audit` NO está instalado en este entorno
-  y no se pudo ejecutar.
+- Punto 17: `README.md` (pendiente C.8), `cargo fmt --check`, `cargo
+  clippy --all-targets -- --deny warnings`, `cargo test` (52 pasan),
+  `cargo tree`, `cargo build --release`. `cargo audit` NO está instalado en
+  este entorno y no se pudo ejecutar (ver D.10).
 
 ## Restricciones respetadas
 - No se modificó el cifrado ni el formato de `vault.meta`/blobs.
@@ -55,9 +54,20 @@ A. Pendientes de Tanda 5 que no se hicieron
 - A.3 validate_safe_name: rechaza nombres reservados de Windows (CON, PRN, AUX, NUL, COM1-9, LPT1-9), ':' y punto o espacio final; tests. [SIN HACER]
 
 B. Afirmaciones a corregir
-- B.4 Icono de ventana: eframe 0.29 sí tiene ViewportBuilder::with_icon y egui::IconData. Implementarlo (no marcar como "no soportado"). [SIN HACER]
-- B.5 Cargo.toml: mover clap_complete e indicatif a [dependencies]; declarar explícitamente features de windows-sys; quitar feature mlock y libc; quitar license o crear LICENSE. [SIN HACER]
-- B.6 Descargas: el vaciado automático al bloquear puede borrar archivos que el usuario está editando. Pedir confirmación (con lista de archivos) en bloqueo manual y al cerrar. Para auto-bloqueo, configurable en Ajustes (por defecto: avisa al volver a desbloquear y pregunta). Tests. [SIN HACER]
+- B.4 Icono de ventana: implementado con ViewportBuilder::with_icon +
+  egui::IconData (commit 36176fb). [HECHO]
+- B.5 Cargo.toml: clap_complete e indicatif movidos a [dependencies];
+  windows-sys 0.59 con features explícitos (Win32_System_Console,
+  Win32_Storage_FileSystem, Win32_UI_Shell, Win32_UI_WindowsAndMessaging);
+  features mlock/mlock-sys y dependencia libc quitadas; campo license
+  quitado y archivo LICENSE (MIT) creado (commit 633e124). [HECHO]
+- B.6 Descargas: lock_now respeta la política de vaciado (Preguntar/Siempre/
+  Nunca, defecto Preguntar) con modal de confirmación que lista los archivos
+  al bloquear manualmente; on_exit aplica la política sin diálogo (no hay
+  diálogo fiable al cerrar la ventana en eframe, se avisa al desbloquear);
+  selector en Ajustes y botón "Vaciar Descargas_Boveda ahora" en pantalla
+  principal; tests de política y empty_downloads_dir (commit 7d7c4d0).
+  [HECHO]
 - B.7 Comprobar que existen y funcionan: Extraer a Descargas_Boveda, Extraer en otra ruta, Abrir Descargas_Boveda, Vaciar, Eliminar con confirmación en ventana, Verificar integridad, Cambiar contraseña, buscador y ordenación. Tema oscuro por defecto con contraste AA. Implementar lo que falte. [PARCIAL / SIN HACER]
 
 C. Documentación honesta
