@@ -39,9 +39,11 @@ maestra única. Construida con Rust, eframe 0.29 + egui 0.29 + rfd 0.13.
 
 ## Estructura portable y uso en pendrive
 
-La aplicación es portable: el ejecutable, la configuración y la carpeta de
-datos (`boveda_datos`) viven junto al `.exe`, sin usar `%APPDATA%`. Puedes
-copiar toda la carpeta a un pendrive y ejecutarla desde allí.
+La aplicación es portable: el ejecutable, la configuración (`config.toml`),
+la carpeta de datos (`boveda_datos`), la carpeta de descargas
+(`Descargas_Boveda`) y el archivo `ARCHIVOS_BLOQUEADOS.txt` viven junto al
+`.exe`, sin usar `%APPDATA%`. Puedes copiar toda la carpeta a un pendrive y
+ejecutarla desde allí.
 
 Consideraciones al usar un pendrive o SSD:
 
@@ -104,8 +106,11 @@ Opciones globales: `-d <carpeta>`, `--dry-run`, `-v`, `--quiet`,
 - egui 0.29 mantiene su propio historial de deshogo/edición interno de cada
   `TextEdit`, por lo que la contraseña escrita puede permanecer en la memoria
   de egui aunque los buffers de la app se borren con `Zeroizing`.
-- El auto-bloqueo por inactividad solo cuenta pulsaciones de teclado y clics;
-  el mero movimiento del ratón no reinicia el temporizador.
+- El auto-bloqueo por inactividad cuenta movimiento del ratón, scroll,
+  teclado y clics.
+- Esta aplicación **no ha sido auditada externamente** por especialistas en
+  criptografía ni seguridad. Úsala con ese conocimiento y no para proteger
+  datos cuyo compromiso sea inaceptable sin una auditoría independiente.
 
 ## Verificaciones
 
