@@ -6,8 +6,8 @@
 use crate::core::{
     add_with_key, empty_downloads_dir, get_with_key, init_with_password, is_dangerous_extension,
     list_downloads, load_config, lockout_delay_secs, open_file, passwd_with_password,
-    read_vault_key, remove_download, rm_with_key, show_in_folder, validate_safe_name, AutoLock,
-    Config, DownloadFile, Entry, Vault, MIN_PASS_LEN,
+    read_vault_key, remove_download, rm_with_key, save_config, show_in_folder, validate_safe_name,
+    AutoLock, Config, DownloadFile, Entry, Vault, AUTO_LOCK_DEFAULT_SECS, MIN_PASS_LEN,
 };
 use crate::paths::{downloads_boveda_dir, ensure_blocked_files_file, vault_dir_from};
 use anyhow::{bail, Result};
@@ -55,6 +55,8 @@ enum Screen {
     Downloads,
     /// Cambio de contraseña maestra.
     ChangePassword,
+    /// Configuración de la app (tema oscuro, auto-bloqueo...).
+    Settings,
 }
 
 /// Resultado de una operación criptográfica en segundo plano.
@@ -131,6 +133,13 @@ pub(crate) struct BovedaApp {
     // Archivos seleccionados (selección múltiple).
     selected_files: Vec<String>,
 
+    // Texto de búsqueda para filtrar la tabla de archivos.
+    search_files: String,
+
+    // Ordenación de la tabla: ordenar por tamaño y sentido inverso.
+    sort_by_size: bool,
+    sort_reverse: bool,
+
     // Aviso si no se pudo crear ARCHIVOS_BLOQUEADOS.txt al arrancar.
     blocked_files_error: Option<String>,
 
@@ -184,6 +193,9 @@ impl Default for BovedaApp {
             downloads: Vec::new(),
             selected_download: None,
             selected_files: Vec::new(),
+            search_files: String::new(),
+            sort_by_size: false,
+            sort_reverse: false,
             pending_open: None,
             blocked_files_error: None,
             downloads_left: 0,
@@ -811,6 +823,10 @@ impl BovedaApp {
                 self.screen = Screen::Downloads;
                 self.reload_downloads();
             }
+            if style_btn(ui, "⚙ Configuración", COLOR_PRIMARIO) {
+                self.screen = Screen::Settings;
+                self.clear_status();
+            }
         });
 
         ui.add_space(14.0);
@@ -822,19 +838,78 @@ impl BovedaApp {
             ui.heading(egui::RichText::new("Archivos en la bóveda").color(COLOR_TEXTO));
             ui.add_space(10.0);
 
-            if self.files.is_empty() {
+            // Índices de archivos que pasan el filtro de búsqueda, ordenados.
+            let filtro = self.search_files.to_lowercase();
+            let mut indices: Vec<usize> = self
+                .files
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.name.to_lowercase().contains(&filtro))
+                .map(|(i, _)| i)
+                .collect();
+            indices.sort_by(|&a, &b| {
+                let cmp = if self.sort_by_size {
+                    self.files[a].size.cmp(&self.files[b].size)
+                } else {
+                    self.files[a].name.cmp(&self.files[b].name)
+                };
+                if self.sort_reverse {
+                    cmp.reverse()
+                } else {
+                    cmp
+                }
+            });
+
+            // Filtro y ordenación.
+            ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("No hay archivos. Añade archivos con el botón de arriba.")
-                        .color(COLOR_TEXTO_SUAVE),
+                    egui::RichText::new("Buscar:")
+                        .color(COLOR_TEXTO_SUAVE)
+                        .small(),
                 );
+                ui.text_edit_singleline(&mut self.search_files);
+                ui.add_space(16.0);
+                if ui.button("Ordenar por nombre").clicked() {
+                    self.sort_by_size = false;
+                    self.sort_reverse = false;
+                }
+                if ui.button("Ordenar por tamaño").clicked() {
+                    self.sort_by_size = true;
+                    self.sort_reverse = false;
+                }
+                ui.add_space(16.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} de {} archivo(s)",
+                        indices.len(),
+                        self.files.len()
+                    ))
+                    .color(COLOR_TEXTO_MENOR)
+                    .small(),
+                );
+            });
+            ui.add_space(10.0);
+
+            if indices.is_empty() {
+                if self.search_files.is_empty() {
+                    ui.label(
+                        egui::RichText::new(
+                            "No hay archivos. Añade archivos con el botón de arriba.",
+                        )
+                        .color(COLOR_TEXTO_SUAVE),
+                    );
+                } else {
+                    ui.label(
+                        egui::RichText::new("No hay archivos que coincidan con la búsqueda.")
+                            .color(COLOR_TEXTO_SUAVE),
+                    );
+                }
             } else {
                 // Barra de selección rápida
                 ui.horizontal(|ui| {
-                    let todo_está_seleccionado = !self.files.is_empty()
-                        && self
-                            .files
-                            .iter()
-                            .all(|e| self.selected_files.contains(&e.name));
+                    let todo_está_seleccionado = indices
+                        .iter()
+                        .all(|i| self.selected_files.contains(&self.files[*i].name));
                     let btn_texto = if todo_está_seleccionado {
                         "☐ Ninguno"
                     } else {
@@ -844,8 +919,10 @@ impl BovedaApp {
                         if todo_está_seleccionado {
                             self.selected_files.clear();
                         } else {
-                            self.selected_files =
-                                self.files.iter().map(|e| e.name.clone()).collect();
+                            self.selected_files = indices
+                                .iter()
+                                .map(|i| self.files[*i].name.clone())
+                                .collect();
                         }
                     }
                     ui.label(
@@ -884,7 +961,8 @@ impl BovedaApp {
                             );
                             ui.end_row();
 
-                            for entry in &self.files {
+                            for &idx in &indices {
+                                let entry = &self.files[idx];
                                 let mut is_selected = self.selected_files.contains(&entry.name);
                                 let nombre_color = if is_selected {
                                     COLOR_PRIMARIO
@@ -1548,6 +1626,103 @@ impl BovedaApp {
         });
     }
 
+    /// Pantalla de ajustes: tema oscuro y tiempo de auto-bloqueo.
+    fn draw_settings_screen(&mut self, ui: &mut egui::Ui) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(8.0);
+
+            egui::Frame::none()
+                .fill(COLOR_TARJETA)
+                .stroke(egui::Stroke::new(1.0_f32, COLOR_TARJETA_BORDE))
+                .rounding(20.0)
+                .inner_margin(30.0)
+                .outer_margin(24.0)
+                .shadow(egui::epaint::Shadow {
+                    offset: egui::Vec2::new(0.0, 16.0),
+                    blur: 32.0,
+                    spread: 2.0,
+                    color: egui::Color32::from_black_alpha(50),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(400.0);
+                    ui.vertical_centered(|ui| {
+                        ui.heading(
+                            egui::RichText::new("⚙ Ajustes")
+                                .color(COLOR_PRIMARIO)
+                                .strong(),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new("Personaliza la apariencia y el comportamiento.")
+                                .color(COLOR_TEXTO_SUAVE)
+                                .small(),
+                        );
+                        ui.add_space(20.0);
+
+                        // Tema oscuro.
+                        let mut oscuro = self.config.dark_mode.unwrap_or(false);
+                        if ui.checkbox(&mut oscuro, "Tema oscuro").changed() {
+                            self.config.dark_mode = Some(oscuro);
+                        }
+                        ui.add_space(12.0);
+
+                        // Tiempo de auto-bloqueo por inactividad.
+                        let mut segundos =
+                            self.config.auto_lock_secs.unwrap_or(AUTO_LOCK_DEFAULT_SECS);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Auto-bloqueo tras (segundos, 0 = desactivado):",
+                                )
+                                .color(COLOR_TEXTO)
+                                .small(),
+                            );
+                            ui.add(
+                                egui::DragValue::new(&mut segundos)
+                                    .range(0..=3600)
+                                    .speed(1.0),
+                            );
+                        });
+                        if segundos != self.config.auto_lock_secs.unwrap_or(AUTO_LOCK_DEFAULT_SECS)
+                        {
+                            self.config.auto_lock_secs = Some(segundos);
+                        }
+                        ui.add_space(20.0);
+
+                        // Botón guardar.
+                        let btn_guardar = egui::Button::new(
+                            egui::RichText::new("Guardar")
+                                .color(egui::Color32::WHITE)
+                                .strong(),
+                        )
+                        .fill(COLOR_PRIMARIO)
+                        .rounding(12.0)
+                        .min_size(egui::Vec2::new(120.0, 44.0));
+                        if ui.add(btn_guardar).clicked() {
+                            if let Err(e) = save_config(&self.config) {
+                                self.set_status(&format!("No se pudo guardar: {e}"), true);
+                            } else {
+                                self.set_status("Configuración guardada.", false);
+                            }
+                        }
+
+                        ui.add_space(22.0);
+                        let btn_volver = egui::Button::new(
+                            egui::RichText::new("← Volver").color(COLOR_TEXTO_MENOR),
+                        )
+                        .rounding(12.0)
+                        .fill(COLOR_TARJETA_OSCURO)
+                        .stroke(egui::Stroke::new(1.0_f32, COLOR_TARJETA_BORDE))
+                        .min_size(egui::Vec2::new(120.0, 44.0));
+                        if ui.add(btn_volver).clicked() {
+                            self.screen = Screen::Main;
+                            self.clear_status();
+                        }
+                    });
+                });
+        });
+    }
+
     /// Cambia la contraseña maestra (no recifra los datos: solo re-envuelve la clave de bóveda).
     fn submit_change_password(&mut self) {
         if self.change_new_password != self.change_new_confirm {
@@ -1660,6 +1835,13 @@ impl eframe::App for BovedaApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_worker(ctx);
 
+        // Tema oscuro / claro según configuración (pantalla de Ajustes).
+        if self.config.dark_mode.unwrap_or(false) {
+            ctx.set_visuals(egui::Visuals::dark());
+        } else {
+            ctx.set_visuals(egui::Visuals::light());
+        }
+
         // Actividad de usuario para el auto-bloqueo.
         // Solo cuentan pulsaciones de teclado y clics de ratón; el mero movimiento
         // del cursor no reinicia el temporizador, si no la cuenta atrás de 10 min
@@ -1757,6 +1939,7 @@ impl eframe::App for BovedaApp {
                 Screen::Main => self.draw_main_screen(ctx, ui),
                 Screen::Downloads => self.draw_downloads_screen(ui),
                 Screen::ChangePassword => self.draw_change_password_screen(ui),
+                Screen::Settings => self.draw_settings_screen(ui),
             });
     }
 }

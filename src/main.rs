@@ -19,7 +19,7 @@ use std::{
 };
 
 use crate::core::{
-    get_vault_path, load_config, print_info, print_success, Config, AUTO_LOCK_DEFAULT_SECS,
+    auto_lock_seconds, get_vault_path, load_config, print_info, print_success, Config,
 };
 use crate::gui::BovedaApp;
 
@@ -246,8 +246,9 @@ fn main() -> Result<()> {
 
     // Si se pide GUI o no hay subcomando, ejecutar la app de escritorio
     if cli.gui || cli.cmd.is_none() {
-        let vault_path = get_vault_path(&cli.vault, &load_config());
-        return BovedaApp::run_gui(Some(vault_path), AUTO_LOCK_DEFAULT_SECS);
+        let config = load_config();
+        let vault_path = get_vault_path(&cli.vault, &config);
+        return BovedaApp::run_gui(Some(vault_path), auto_lock_seconds(&config));
     }
 
     let mut config = load_config();

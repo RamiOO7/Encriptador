@@ -78,6 +78,11 @@ pub(crate) struct Config {
     pub(crate) show_progress: Option<bool>,
     pub(crate) verbosity: Option<u8>,
     pub(crate) interactive: Option<bool>,
+
+    /// Tema oscuro de la interfaz gráfica.
+    pub(crate) dark_mode: Option<bool>,
+    /// Segundos de auto-bloqueo por inactividad (0 = desactivado).
+    pub(crate) auto_lock_secs: Option<u64>,
 }
 
 /// Ruta del archivo de configuracion: junto al ejecutable (modo portable,
@@ -122,6 +127,12 @@ pub(crate) fn get_vault_path(cli_vault: &Path, config: &Config) -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| config.vault_path.clone().map(PathBuf::from))
         .unwrap_or_else(default_vault_dir)
+}
+
+/// Segundos de auto-bloqueo efectivos: valor de configuración o el defecto
+/// de 10 minutos (0 = desactivado).
+pub(crate) fn auto_lock_seconds(config: &Config) -> u64 {
+    config.auto_lock_secs.unwrap_or(AUTO_LOCK_DEFAULT_SECS)
 }
 
 fn verbosity_level(config: &Config) -> u8 {
