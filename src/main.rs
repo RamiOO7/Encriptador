@@ -14,7 +14,7 @@ use clap::{ArgAction, CommandFactory, Parser, Subcommand};
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    thread,
+    ptr, thread,
     time::Duration,
 };
 
@@ -158,7 +158,79 @@ fn attach_parent_console() -> Result<()> {
     Ok(())
 }
 
+/// Instala un panic hook global. Ante un panic, escribe un log sin datos
+/// sensibles junto al ejecutable y muestra un diálogo genérico. Nunca se
+/// escriben contraseñas, claves ni rutas completas.
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        // Ubicación corta: solo nombre de archivo (sin ruta completa) y línea.
+        let (archivo, linea) = info
+            .location()
+            .map(|loc| {
+                let archivo = std::path::Path::new(loc.file())
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("?")
+                    .to_string();
+                (archivo, loc.line())
+            })
+            .unwrap_or(("?".to_string(), 0));
+
+        let hilo = std::thread::current()
+            .name()
+            .unwrap_or("desconocido")
+            .to_string();
+
+        let mensaje_log = format!(
+            "PANIC: la aplicación ha cerrado inesperadamente.\n\
+             Hilo: {hilo}\n\
+             Ubicación: {archivo}:{linea}\n\
+             No se registran datos sensibles (contraseñas, claves o rutas completas).\n",
+        );
+
+        // Escribir log junto al ejecutable (modo portable).
+        if let Some(exe_dir) = crate::paths::exe_dir_from_system() {
+            let log_path = exe_dir.join("panic.log");
+            let _ = std::fs::write(&log_path, mensaje_log);
+        }
+
+        // Diálogo genérico en Windows.
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+            let titulo: Vec<u16> = "Bóveda Cifrada - Error"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let cuerpo: Vec<u16> =
+                "La aplicación ha encontrado un error inesperado y se cerrará.\n\
+                Consulte el archivo panic.log junto al ejecutable para más detalles.\n\
+                No se registran datos sensibles.\n"
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
+            unsafe {
+                MessageBoxW(
+                    ptr::null_mut(),
+                    cuerpo.as_ptr(),
+                    titulo.as_ptr(),
+                    MB_ICONERROR | MB_OK,
+                );
+            }
+        }
+
+        eprintln!(
+            "La aplicación ha cerrado inesperadamente. Consulte panic.log junto al ejecutable."
+        );
+    }));
+}
+
 fn main() -> Result<()> {
+    // Panic hook global: ante un panic escribe un log sin datos sensibles y
+    // muestra un diálogo genérico. Nunca registra contraseñas, claves ni
+    // rutas completas. Se instala antes de cualquier otra operación.
+    install_panic_hook();
+
     // Test hook: procesos hijos que mantienen el lock de la bóveda para probar
     // la exclusión mutua entre procesos (--hold-lock / --hold-lock-and-exit).
     if let Some(code) = maybe_hold_lock_for_test() {
