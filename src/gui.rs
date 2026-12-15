@@ -7,8 +7,8 @@ use crate::core::{
     add_with_key, empty_downloads_dir, get_with_key, init_with_password, is_dangerous_extension,
     list_downloads, load_config, lockout_delay_secs, open_file, passwd_with_password,
     politica_vaciar_descargas, read_vault_key, remove_download, rm_with_key, save_config,
-    show_in_folder, validate_safe_name, AutoLock, Config, DownloadFile, Entry, VaciarDescargas,
-    Vault, AUTO_LOCK_DEFAULT_SECS, MIN_PASS_LEN,
+    show_in_folder, validate_safe_name, verify_with_key, AutoLock, Config, DownloadFile, Entry,
+    VaciarDescargas, Vault, AUTO_LOCK_DEFAULT_SECS, MIN_PASS_LEN,
 };
 use crate::paths::{downloads_boveda_dir, ensure_blocked_files_file, vault_dir_from};
 use anyhow::{bail, Result};
@@ -156,6 +156,12 @@ pub(crate) struct BovedaApp {
     bloqueo_pendiente: Option<String>,
     descargas_para_confirmar: Vec<String>,
 
+    // Eliminar con confirmación (ventana): archivos de la bóveda pendientes de
+    // borrar tras aceptar el diálogo de confirmación.
+    pending_remove: Option<Vec<String>>,
+    // Descarga seleccionada pendiente de confirmación de eliminación.
+    pending_remove_download: Option<String>,
+
     // Cambio de contraseña (pantalla dedicada).
     change_old_password: Zeroizing<String>,
     change_new_password: Zeroizing<String>,
@@ -210,6 +216,8 @@ impl Default for BovedaApp {
             downloads_left: 0,
             bloqueo_pendiente: None,
             descargas_para_confirmar: Vec::new(),
+            pending_remove: None,
+            pending_remove_download: None,
             change_old_password: Zeroizing::new(String::new()),
             change_new_password: Zeroizing::new(String::new()),
             change_new_confirm: Zeroizing::new(String::new()),
@@ -851,6 +859,158 @@ impl BovedaApp {
             }
         }
     }
+
+    /// Modal de confirmación para eliminar varios archivos de la bóveda.
+    /// Se muestra tras pulsar "Eliminar seleccionado(s)": lista los archivos y
+    /// sólo los borra si el usuario acepta.
+    fn draw_confirmar_eliminacion_modal(&mut self, ctx: &egui::Context) {
+        let nombres = self.pending_remove.clone().unwrap_or_default();
+        let mut resultado: Option<bool> = None;
+        egui::Window::new("Confirmar eliminación")
+            .title_bar(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(COLOR_TARJETA)
+                    .stroke(egui::Stroke::new(1.0_f32, COLOR_TARJETA_BORDE))
+                    .rounding(16.0)
+                    .inner_margin(24.0)
+                    .show(ui, |ui| {
+                        ui.set_width(420.0);
+                        ui.heading(
+                            egui::RichText::new("⚠ Eliminar archivo(s)").color(COLOR_PRIMARIO),
+                        );
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "¿Eliminar {} archivo(s) de la bóveda?",
+                                nombres.len()
+                            ))
+                            .color(COLOR_TEXTO),
+                        );
+                        ui.add_space(8.0);
+                        egui::ScrollArea::vertical()
+                            .max_height(160.0)
+                            .show(ui, |ui| {
+                                for nombre in &nombres {
+                                    ui.label(
+                                        egui::RichText::new(format!("• {nombre}"))
+                                            .small()
+                                            .color(COLOR_TEXTO_MENOR),
+                                    );
+                                }
+                            });
+                        ui.add_space(16.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "Esta acción no se puede deshacer. Los archivos se borran \
+                                 definitivamente de la bóveda cifrada.",
+                            )
+                            .small()
+                            .color(COLOR_TEXTO_SUAVE),
+                        );
+                        ui.add_space(16.0);
+                        ui.horizontal(|ui| {
+                            let btn_eliminar = egui::Button::new(
+                                egui::RichText::new("Sí, eliminar")
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(COLOR_ERROR)
+                            .rounding(10.0)
+                            .min_size(egui::Vec2::new(140.0, 36.0));
+                            if ui.add(btn_eliminar).clicked() {
+                                resultado = Some(true);
+                            }
+                            ui.add_space(12.0);
+                            if ui.button("Cancelar").clicked() {
+                                resultado = Some(false);
+                            }
+                        });
+                    });
+            });
+        match resultado {
+            Some(true) => {
+                let nombres = self.pending_remove.take().unwrap_or_default();
+                self.do_remove_multiple(nombres);
+            }
+            Some(false) | None => {
+                self.pending_remove.take();
+            }
+        }
+    }
+
+    /// Modal de confirmación para eliminar una descarga de `Descargas_Boveda`.
+    /// Se muestra tras pulsar "Eliminar descarga": sólo borra si el usuario
+    /// acepta.
+    fn draw_confirmar_eliminacion_descarga_modal(&mut self, ctx: &egui::Context) {
+        let nombre = self.pending_remove_download.clone().unwrap_or_default();
+        let mut resultado: Option<bool> = None;
+        egui::Window::new("Confirmar eliminación")
+            .title_bar(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(COLOR_TARJETA)
+                    .stroke(egui::Stroke::new(1.0_f32, COLOR_TARJETA_BORDE))
+                    .rounding(16.0)
+                    .inner_margin(24.0)
+                    .show(ui, |ui| {
+                        ui.set_width(420.0);
+                        ui.heading(
+                            egui::RichText::new("⚠ Eliminar descarga").color(COLOR_PRIMARIO),
+                        );
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new(format!("¿Eliminar la descarga \"{nombre}\"?"))
+                                .color(COLOR_TEXTO),
+                        );
+                        ui.add_space(16.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "Esta acción no se puede deshacer. El archivo se borra \
+                                 definitivamente de Descargas_Boveda.",
+                            )
+                            .small()
+                            .color(COLOR_TEXTO_SUAVE),
+                        );
+                        ui.add_space(16.0);
+                        ui.horizontal(|ui| {
+                            let btn_eliminar = egui::Button::new(
+                                egui::RichText::new("Sí, eliminar")
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            )
+                            .fill(COLOR_ERROR)
+                            .rounding(10.0)
+                            .min_size(egui::Vec2::new(140.0, 36.0));
+                            if ui.add(btn_eliminar).clicked() {
+                                resultado = Some(true);
+                            }
+                            ui.add_space(12.0);
+                            if ui.button("Cancelar").clicked() {
+                                resultado = Some(false);
+                            }
+                        });
+                    });
+            });
+        match resultado {
+            Some(true) => {
+                if let Some(rel) = self.pending_remove_download.take() {
+                    self.selected_download = Some(rel.clone());
+                    self.do_remove_download();
+                }
+            }
+            Some(false) | None => {
+                self.pending_remove_download.take();
+            }
+        }
+    }
+
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -972,17 +1132,30 @@ impl BovedaApp {
                     }
                 }
             }
-            if style_btn(ui, "🗑 Eliminar seleccionado(s)", COLOR_ERROR) {
+            if style_btn(ui, "📥 Extraer a Descargas_Boveda", COLOR_PRIMARIO) {
                 if self.selected_files.is_empty() {
                     self.set_status("Selecciona uno o más archivos de la lista", true);
                 } else {
                     let names = self.selected_files.clone();
                     self.selected_files.clear();
-                    self.do_remove_multiple(names);
+                    for name in names {
+                        self.do_extract_a_downloads(name);
+                    }
+                }
+            }
+            if style_btn(ui, "🗑 Eliminar seleccionado(s)", COLOR_ERROR) {
+                if self.selected_files.is_empty() {
+                    self.set_status("Selecciona uno o más archivos de la lista", true);
+                } else {
+                    self.pending_remove = Some(self.selected_files.clone());
+                    self.selected_files.clear();
                 }
             }
             if style_btn(ui, "🔐 Cambiar contraseña", COLOR_PRIMARIO) {
                 self.do_change_password();
+            }
+            if style_btn(ui, "🔍 Verificar integridad", COLOR_PRIMARIO) {
+                self.do_verify();
             }
             if style_btn(ui, "🔄 Actualizar lista", COLOR_PRIMARIO) {
                 self.reload_files();
@@ -1229,6 +1402,15 @@ impl BovedaApp {
         let Some(extract_dir) = self.extract_dir.take() else {
             return;
         };
+        self.do_extract_a(name, extract_dir);
+    }
+
+    /// Extrae `name` a `Descargas_Boveda` (carpeta propia junto al ejecutable).
+    fn do_extract_a_downloads(&mut self, name: String) {
+        self.do_extract_a(name, downloads_boveda_dir());
+    }
+
+    fn do_extract_a(&mut self, name: String, extract_dir: PathBuf) {
         let Some(key_ref) = self.vault_key.as_ref() else {
             return;
         };
@@ -1260,6 +1442,42 @@ impl BovedaApp {
             match result {
                 Ok(msg) => {
                     let _ = tx.send(WorkerMsg::Done(OpResult::Success(msg)));
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerMsg::Done(OpResult::Error(format!("{e}"))));
+                }
+            }
+        });
+    }
+
+    /// Verifica la integridad de toda la bóveda: abre el índice y descifra cada
+    /// blob completo (descartando la salida) para comprobar cada trozo.
+    fn do_verify(&mut self) {
+        let Some(key_ref) = self.vault_key.as_ref() else {
+            return;
+        };
+        let key = key_ref.clone();
+        let vault_path = self.vault_path.clone();
+        let tx = self.worker.tx.clone();
+        let tx_progress = tx.clone();
+        let config = self.config.clone();
+        self.loading = true;
+        self.progress = Some((0.0, "Verificando integridad...".to_string()));
+
+        thread::spawn(move || {
+            let result = verify_with_key(
+                &vault_path,
+                &key,
+                &config,
+                Some(&mut |frac, msg| {
+                    let _ = tx_progress.send(WorkerMsg::Progress(frac, msg.to_string()));
+                }),
+            );
+            match result {
+                Ok(()) => {
+                    let _ = tx.send(WorkerMsg::Done(OpResult::Success(
+                        "Integridad verificada: todos los archivos estan correctos.".to_string(),
+                    )));
                 }
                 Err(e) => {
                     let _ = tx.send(WorkerMsg::Done(OpResult::Error(format!("{e}"))));
@@ -1527,7 +1745,9 @@ impl BovedaApp {
                             self.do_show_in_download();
                         }
                         if style_btn(ui, "🗑 Eliminar descarga", COLOR_ERROR) {
-                            self.do_remove_download();
+                            if let Some(rel) = &self.selected_download {
+                                self.pending_remove_download = Some(rel.clone());
+                            }
                         }
                         if style_btn(ui, "← Volver a la bóveda", COLOR_PRIMARIO) {
                             self.screen = Screen::Main;
@@ -1637,7 +1857,7 @@ impl BovedaApp {
                                             }
                                             if style_btn(ui, "Eliminar") {
                                                 self.selected_download = Some(name.clone());
-                                                self.do_remove_download();
+                                                self.pending_remove_download = Some(name.clone());
                                             }
                                         });
                                         ui.end_row();
@@ -2134,6 +2354,16 @@ impl eframe::App for BovedaApp {
         // Diálogo de confirmación para vaciar Descargas_Boveda antes de bloquear.
         if self.bloqueo_pendiente.is_some() {
             self.draw_confirmar_bloqueo_modal(ctx);
+        }
+
+        // Confirmación de eliminación de archivos de la bóveda.
+        if self.pending_remove.is_some() {
+            self.draw_confirmar_eliminacion_modal(ctx);
+        }
+
+        // Confirmación de eliminación de una descarga.
+        if self.pending_remove_download.is_some() {
+            self.draw_confirmar_eliminacion_descarga_modal(ctx);
         }
 
         // Fondo general claro y colorido para toda la ventana.
