@@ -6,9 +6,10 @@
 use crate::core::{
     add_with_key, empty_downloads_dir, get_with_key, init_with_password, is_dangerous_extension,
     list_downloads, load_config, lockout_delay_secs, open_file, passwd_with_password,
-    politica_vaciar_descargas, read_vault_key, remove_download, rm_with_key, save_config,
-    show_in_folder, validate_safe_name, verify_with_key, AutoLock, Config, DownloadFile, Entry,
-    VaciarDescargas, Vault, AUTO_LOCK_DEFAULT_SECS, MIN_PASS_LEN,
+    politica_vaciar_descargas, politica_vaciar_descargas_autolock, read_vault_key,
+    remove_download, rm_with_key, save_config, show_in_folder, validate_safe_name,
+    verify_with_key, AutoLock, Config, DownloadFile, Entry, VaciarDescargas, Vault,
+    AUTO_LOCK_DEFAULT_SECS, MIN_PASS_LEN,
 };
 use crate::paths::{downloads_boveda_dir, ensure_blocked_files_file, vault_dir_from};
 use anyhow::{bail, Result};
@@ -685,10 +686,12 @@ impl BovedaApp {
     /// inactividad y desde el hilo vigilante de ventanas minimizadas.
     ///
     /// Antes de bloquear se respeta la política de vaciado de `Descargas_Boveda`.
+    /// `es_autolock` distingue el bloqueo manual (usa `vaciar_descargas`) del
+    /// auto-bloqueo por inactividad (usa `vaciar_descargas_autolock`).
     /// Con `Preguntar` se deja `bloqueo_pendiente` para mostrar el modal de
     /// confirmación (con la lista de archivos) en el siguiente fotograma; el
     /// bloqueo real se ejecuta entonces en `ejecutar_bloqueo`.
-    fn lock_now(&mut self, ctx: &egui::Context, motivo: &str) {
+    fn lock_now(&mut self, ctx: &egui::Context, motivo: &str, es_autolock: bool) {
         let dir = downloads_boveda_dir();
         let archivos: Vec<String> = list_downloads(&dir)
             .ok()
@@ -697,7 +700,12 @@ impl BovedaApp {
         let hay_archivos = !archivos.is_empty();
 
         if hay_archivos {
-            match politica_vaciar_descargas(&self.config) {
+            let politica = if es_autolock {
+                politica_vaciar_descargas_autolock(&self.config)
+            } else {
+                politica_vaciar_descargas(&self.config)
+            };
+            match politica {
                 VaciarDescargas::Siempre => self.vaciar_descargas_ahora(),
                 VaciarDescargas::Nunca => {
                     self.downloads_left = archivos.len() as u64;
@@ -1042,7 +1050,7 @@ impl BovedaApp {
                     .fill(COLOR_PRIMARIO_HOVER)
                     .min_size(egui::Vec2::new(100.0, 38.0));
                     if ui.add(btn_bloquear).clicked() {
-                        self.lock_now(ctx, "Bóveda bloqueada.");
+                        self.lock_now(ctx, "Bóveda bloqueada.", false);
                     }
                     ui.add_space(12.0);
                     ui.label(
@@ -2095,6 +2103,39 @@ impl BovedaApp {
                         if politica != antes {
                             self.config.vaciar_descargas = Some(politica);
                         }
+                        ui.add_space(12.0);
+
+                        // Política de vaciado al bloquear por inactividad (auto-bloqueo).
+                        let antes_auto = self
+                            .config
+                            .vaciar_descargas_autolock
+                            .unwrap_or_default();
+                        let mut politica_auto = antes_auto;
+                        ui.label(
+                            egui::RichText::new(
+                                "Vaciar Descargas_Boveda al bloquear por inactividad:",
+                            )
+                            .color(COLOR_TEXTO)
+                            .small(),
+                        );
+                        egui::ComboBox::from_label("")
+                            .selected_text(texto_politica_vaciar(politica_auto))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut politica_auto,
+                                    VaciarDescargas::Siempre,
+                                    "Siempre",
+                                );
+                                ui.selectable_value(&mut politica_auto, VaciarDescargas::Nunca, "Nunca");
+                                ui.selectable_value(
+                                    &mut politica_auto,
+                                    VaciarDescargas::Preguntar,
+                                    "Preguntar (avisar al desbloquear)",
+                                );
+                            });
+                        if politica_auto != antes_auto {
+                            self.config.vaciar_descargas_autolock = Some(politica_auto);
+                        }
                         ui.add_space(20.0);
 
                         // Botón guardar.
@@ -2304,18 +2345,21 @@ impl eframe::App for BovedaApp {
         }
 
         // Actividad de usuario para el auto-bloqueo.
-        // Solo cuentan pulsaciones de teclado y clics de ratón; el mero movimiento
-        // del cursor no reinicia el temporizador, si no la cuenta atrás de 10 min
-        // nunca avanzaría mientras el ratón esté sobre la ventana.
-        // Si el auto-bloqueo ya disparó y bloqueó la bóveda, no se reinicia el
+        // Cuenta pulsaciones de teclado, clics de ratón, movimiento del cursor y
+        // scroll: cualquier interacción reinicia la cuenta atrás. Si el
+        // auto-bloqueo ya disparó y bloqueó la bóveda, no se reinicia el
         // temporizador hasta que el usuario desbloquee explícitamente.
         if let Some(al) = &mut self.auto_lock {
             if !self.auto_lock_blocked {
                 let has_input = ctx.input(|i| {
-                    i.raw
-                        .events
-                        .iter()
-                        .any(|e| !matches!(e, egui::Event::PointerMoved(_)))
+                    i.raw.events.iter().any(|e| {
+                        !matches!(
+                            e,
+                            egui::Event::PointerMoved(_) | egui::Event::Touch { .. }
+                        )
+                    }) || i.raw.events.iter().any(|e| {
+                        matches!(e, egui::Event::MouseWheel { .. })
+                    })
                         || i.pointer.button_pressed(egui::PointerButton::Primary)
                         || i.pointer.button_pressed(egui::PointerButton::Secondary)
                         || i.pointer.button_pressed(egui::PointerButton::Middle)
@@ -2334,7 +2378,7 @@ impl eframe::App for BovedaApp {
         if self.vault_key.is_some()
             && (watchdog_lock || self.auto_lock.as_ref().is_some_and(|al| al.should_lock()))
         {
-            self.lock_now(ctx, "Bóveda bloqueada por inactividad");
+            self.lock_now(ctx, "Bóveda bloqueada por inactividad", true);
         }
 
         // Repintado: cada segundo mientras hay clave y auto-bloqueo activo (cuenta atrás visible).

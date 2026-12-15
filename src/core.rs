@@ -100,6 +100,11 @@ pub(crate) struct Config {
     /// Qué hacer con los archivos descifrados de `Descargas_Boveda` al bloquear
     /// o cerrar la bóveda (defecto: `Preguntar`).
     pub(crate) vaciar_descargas: Option<VaciarDescargas>,
+
+    /// Qué hacer con los archivos descifrados de `Descargas_Boveda` al bloquear
+    /// por inactividad (auto-bloqueo). Defecto: `Preguntar`, que no vacía
+    /// inmediatamente y avisa al usuario al volver a desbloquear.
+    pub(crate) vaciar_descargas_autolock: Option<VaciarDescargas>,
 }
 
 /// Ruta del archivo de configuracion: junto al ejecutable (modo portable,
@@ -156,6 +161,13 @@ pub(crate) fn auto_lock_seconds(config: &Config) -> u64 {
 /// dada (defecto: `Preguntar` cuando no hay valor guardado).
 pub(crate) fn politica_vaciar_descargas(config: &Config) -> VaciarDescargas {
     config.vaciar_descargas.unwrap_or_default()
+}
+
+/// Política efectiva de vaciado de `Descargas_Boveda` al bloquear por
+/// inactividad (auto-bloqueo). Defecto: `Preguntar`, que no vacía
+/// inmediatamente y avisa al usuario al volver a desbloquear.
+pub(crate) fn politica_vaciar_descargas_autolock(config: &Config) -> VaciarDescargas {
+    config.vaciar_descargas_autolock.unwrap_or_default()
 }
 
 fn verbosity_level(config: &Config) -> u8 {
