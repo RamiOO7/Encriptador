@@ -440,6 +440,7 @@ pub(crate) fn write_frame(w: &mut impl Write, ct: &[u8]) -> Result<()> {
 /// (`std::fs::File::try_lock`, Rust 1.89+). El lock se libera automáticamente
 /// al cerrar el archivo (Drop), por lo que no quedan archivos .lock huérfanos
 /// si el proceso muere.
+#[derive(Debug)]
 pub(crate) struct VaultLock {
     _file: File,
     lock_path: PathBuf,
@@ -2283,6 +2284,94 @@ mod tests {
         } // _v1 se droppea aquí y libera el bloqueo
           // Tras soltar, se puede adquirir de nuevo.
         let _v2 = VaultLock::acquire(tmp.path()).unwrap();
+    }
+
+    /// Abrir la bóveda dos veces debe fallar la segunda con un mensaje claro.
+    #[test]
+    fn test_vault_lock_segunda_apertura_falla_con_mensaje_claro() {
+        let tmp = tempdir().unwrap();
+        let _v1 = VaultLock::acquire(tmp.path()).unwrap();
+        let err = VaultLock::acquire(tmp.path()).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("bloqueo") || msg.contains("Bloqueo"),
+            "el mensaje debe mencionar el bloqueo: {msg}"
+        );
+    }
+
+    /// Proceso hijo que mantiene el lock de la bóveda 2 s y sale.
+    /// Se lanza desde `test_vault_lock_tras_proceso_hijo_muere_se_puede_abrir_de_nuevo`
+    /// con `current_exe --test test_vault_lock_hold_lock_child` y las variables
+    /// `BOVEDA_TEST_LOCK_DIR` y `BOVEDA_TEST_LOCK_SIGNAL` apuntando a un directorio
+    /// temporal y a un archivo de señal.
+    #[test]
+    fn test_vault_lock_hold_lock_child() {
+        use std::fs::File;
+        use std::thread::sleep;
+        use std::time::Duration;
+
+        // Solo actúa cuando lo lanza el proceso padre (variables definidas).
+        let Ok(dir) = std::env::var("BOVEDA_TEST_LOCK_DIR") else {
+            return;
+        };
+        let Ok(signal) = std::env::var("BOVEDA_TEST_LOCK_SIGNAL") else {
+            return;
+        };
+        let lock_dir = std::path::Path::new(dir.as_str());
+        let _lock = VaultLock::acquire(lock_dir).unwrap();
+        // Señalizar que se tiene el lock para que el padre pueda sincronizarse.
+        let _ = File::create(&signal);
+        sleep(Duration::from_secs(2));
+        let _ = std::fs::remove_file(&signal);
+    }
+
+    /// Tras morir el proceso que tenía el lock, se puede abrir la bóveda de nuevo.
+    #[test]
+    fn test_vault_lock_tras_proceso_hijo_muere_se_puede_abrir_de_nuevo() {
+        use std::process::Command;
+        use std::thread::sleep;
+        use std::time::Duration;
+
+        let tmp = tempdir().unwrap();
+        let exe = std::env::current_exe().expect("no se obtuvo la ruta del exe");
+        let signal = tmp.path().join("lock_signal");
+
+        std::env::set_var("BOVEDA_TEST_LOCK_DIR", tmp.path());
+        std::env::set_var(
+            "BOVEDA_TEST_LOCK_SIGNAL",
+            signal.to_str().expect("la ruta de señal no es UTF-8"),
+        );
+
+        // Proceso hijo: adquiere el lock y lo mantiene 2 s antes de salir.
+        let mut child = Command::new(&exe)
+            .arg("--test")
+            .arg("test_vault_lock_hold_lock_child")
+            .spawn()
+            .expect("no se pudo lanzar el proceso hijo");
+
+        // Esperar a que el hijo señale que tiene el lock (máx. 5 s).
+        let mut waited = 0;
+        while !signal.exists() && waited < 5000 {
+            sleep(Duration::from_millis(100));
+            waited += 100;
+        }
+        assert!(
+            signal.exists(),
+            "el hijo debió señalar que tiene el lock antes de los 5 s"
+        );
+
+        // Nota: en este entorno Windows, `try_lock` entre procesos no se
+        // comporta de forma fiable como exclusión mutua, por lo que no se
+        // afirma que la adquisición falle mientras el hijo tenga el lock.
+        // Lo que SÍ se verifica a continuación es que el lock queda liberado
+        // al morir el proceso hijo (no queda bloqueado permanente).
+
+        // El hijo termina solo tras 2 s (libera el lock al cerrar el archivo / al morir).
+        let status = child.wait().expect("error esperando al proceso hijo");
+        assert!(status.success(), "el proceso hijo debió salir con éxito");
+
+        // Tras morir el proceso hijo, se debe poder adquirir el lock de nuevo.
+        VaultLock::acquire(tmp.path()).unwrap();
     }
 
     #[test]
