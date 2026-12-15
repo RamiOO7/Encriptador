@@ -1801,7 +1801,10 @@ impl BovedaApp {
             });
         }
 
-        let native_options = eframe::NativeOptions::default();
+        let native_options = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default().with_icon(Self::app_icon()),
+            ..Default::default()
+        };
         eframe::run_native(
             "Bóveda Cifrada",
             native_options,
@@ -1818,6 +1821,31 @@ impl BovedaApp {
             }),
         )
         .map_err(|e| anyhow::anyhow!("Error iniciando GUI: {e}"))
+    }
+
+    /// Icono de la ventana: fondo índigo con un candado blanco simplificado.
+    fn app_icon() -> egui::IconData {
+        const SIZE: u32 = 32;
+        let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
+        let indigo = [79u8, 70, 229, 255];
+        let blanco = [255u8, 255, 255, 255];
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let i = ((y * SIZE + x) * 4) as usize;
+                let candado = (10..22).contains(&x) && (18..30).contains(&y)
+                    || (13..19).contains(&x) && (12..18).contains(&y);
+                if candado {
+                    rgba[i..i + 4].copy_from_slice(&blanco);
+                } else {
+                    rgba[i..i + 4].copy_from_slice(&indigo);
+                }
+            }
+        }
+        egui::IconData {
+            rgba,
+            width: SIZE,
+            height: SIZE,
+        }
     }
 }
 
