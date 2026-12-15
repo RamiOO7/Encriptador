@@ -58,6 +58,19 @@ const PASSWORD_LOCKOUT_MAX_SECS: u64 = 60; // tope máximo de bloqueo
 
 pub(crate) type Key = Zeroizing<[u8; 32]>;
 
+/// Política de vaciado de `Descargas_Boveda` al bloquear la bóveda o cerrar la app.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum VaciarDescargas {
+    #[default]
+    /// Preguntar al usuario (al bloquear manualmente se muestra una confirmación;
+    /// al cerrar la ventana no hay diálogo fiable, así que se avisa al desbloquear).
+    Preguntar,
+    /// Vaciar siempre sin preguntar.
+    Siempre,
+    /// Nunca vaciar; los archivos quedan y se avisa al desbloquear.
+    Nunca,
+}
+
 /// Retardo de bloqueo exponencial con tope máximo y sin overflow.
 /// `failed` = número de fallos consecutivos (1 = primer fallo).
 pub(crate) fn lockout_delay_secs(failed: u32) -> u64 {
@@ -83,6 +96,10 @@ pub(crate) struct Config {
     pub(crate) dark_mode: Option<bool>,
     /// Segundos de auto-bloqueo por inactividad (0 = desactivado).
     pub(crate) auto_lock_secs: Option<u64>,
+
+    /// Qué hacer con los archivos descifrados de `Descargas_Boveda` al bloquear
+    /// o cerrar la bóveda (defecto: `Preguntar`).
+    pub(crate) vaciar_descargas: Option<VaciarDescargas>,
 }
 
 /// Ruta del archivo de configuracion: junto al ejecutable (modo portable,
@@ -133,6 +150,12 @@ pub(crate) fn get_vault_path(cli_vault: &Path, config: &Config) -> PathBuf {
 /// de 10 minutos (0 = desactivado).
 pub(crate) fn auto_lock_seconds(config: &Config) -> u64 {
     config.auto_lock_secs.unwrap_or(AUTO_LOCK_DEFAULT_SECS)
+}
+
+/// Política efectiva de vaciado de `Descargas_Boveda` para la configuración
+/// dada (defecto: `Preguntar` cuando no hay valor guardado).
+pub(crate) fn politica_vaciar_descargas(config: &Config) -> VaciarDescargas {
+    config.vaciar_descargas.unwrap_or_default()
 }
 
 fn verbosity_level(config: &Config) -> u8 {
@@ -2447,5 +2470,40 @@ mod tests {
         fs::write(tmp.path().join("a.txt"), b"hola").unwrap();
         remove_download(tmp.path(), "a.txt").unwrap();
         assert!(!tmp.path().join("a.txt").exists());
+    }
+
+    #[test]
+    fn test_politica_vaciar_descargas_por_defecto_es_preguntar() {
+        assert_eq!(
+            politica_vaciar_descargas(&Config::default()),
+            VaciarDescargas::Preguntar
+        );
+    }
+
+    #[test]
+    fn test_politica_vaciar_descargas_desde_config() {
+        let cfg = Config {
+            vaciar_descargas: Some(VaciarDescargas::Siempre),
+            ..Default::default()
+        };
+        assert_eq!(politica_vaciar_descargas(&cfg), VaciarDescargas::Siempre);
+        let cfg = Config {
+            vaciar_descargas: Some(VaciarDescargas::Nunca),
+            ..Default::default()
+        };
+        assert_eq!(politica_vaciar_descargas(&cfg), VaciarDescargas::Nunca);
+        let cfg = Config::default();
+        assert_eq!(politica_vaciar_descargas(&cfg), VaciarDescargas::Preguntar);
+    }
+
+    #[test]
+    fn test_empty_downloads_dir_borra_archivos_y_devuelve_cero_restantes() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("a.txt"), b"hola").unwrap();
+        fs::write(tmp.path().join("b.txt"), b"mundo").unwrap();
+
+        let restantes = empty_downloads_dir(tmp.path()).unwrap();
+        assert_eq!(restantes, 0);
+        assert_eq!(list_downloads(tmp.path()).unwrap().len(), 0);
     }
 }

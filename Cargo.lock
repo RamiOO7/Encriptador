@@ -645,7 +645,6 @@ dependencies = [
  "hex",
  "hkdf",
  "indicatif",
- "libc",
  "rand",
  "rfd",
  "rpassword",
