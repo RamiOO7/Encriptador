@@ -3,19 +3,19 @@ name = "boveda"
 version = "0.4.0"
 edition = "2021"
 description = "Bóveda cifrada personal con contraseña única (Argon2id + AES-256-GCM)"
-license = "MIT OR Apache-2.0"
 
 [dependencies]
 aes-gcm = { version = "0.10", features = ["stream"] }
 argon2 = "0.5"
+clap_complete = "4"
 eframe = "0.29"
 egui = "0.29"
 generic-array = "0.14"
 hkdf = "0.12"
+indicatif = "0.17"
 rfd = "0.13"
 sha2 = "0.10"
 rand = { version = "0.8", features = ["std"] }
-libc = { version = "0.2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rpassword = "7"
@@ -30,9 +30,12 @@ colored = "2"
 clap = { version = "4", features = ["derive", "env"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
-clap_complete = "4"
-indicatif = "0.17"
+windows-sys = { version = "0.59", features = [
+    "Win32_System_Console",
+    "Win32_Storage_FileSystem",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 tempfile = "3"
@@ -43,7 +46,3 @@ opt-level = 3
 lto = true
 strip = true
 codegen-units = 1
-
-[features]
-mlock = ["mlock-sys"]
-mlock-sys = ["libc"]
