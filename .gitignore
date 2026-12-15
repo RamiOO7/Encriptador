@@ -14,10 +14,15 @@ Thumbs.db
 
 # Vault data (portable mode)
 boveda_datos/
+Descargas_Boveda/
 
 # Test artifacts
 *.tmp
 *.log
+panic.log
+
+# Copias de seguridad antes de reescribir index.enc/vault.meta
+*.bak
 
 # Research
 research_findings.json
