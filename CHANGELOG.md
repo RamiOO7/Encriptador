@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## 0.2.0 — Pendiente de publicación en GitHub
+## 0.4.0 — Pendiente de publicación en GitHub
 
 - Icono de ventana propio embebido (`resources/icon.png`) vía
   `ViewportBuilder::with_icon(egui::IconData)`.
