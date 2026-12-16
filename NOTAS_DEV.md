@@ -78,6 +78,29 @@ D. Cierre
 - D.10 cargo fmt --check, clippy --all-targets -- -D warnings, test, cargo tree -d, cargo build --release -j 2, build-release.ps1. [HECHO] (T10-10): fmt aplicado y limpio; clippy 0 warnings; 52 tests pasan; cargo tree -d OK; build release OK (1m 03s, -j 2), dist/boveda.exe generado (10.7 MB). build-release.ps1 se corrigió: clippy requiere '--' antes de '-D warnings' para que el script corra. cargo audit NO está instalado en este entorno y no se pudo ejecutar (límite documentado en README y D.10).
 - D.11 Qué NO se ha podido comprobar visualmente [HECHO] (T10-11): la interfaz gráfica no se pudo probar en este entorno (no hay display disponible); el contraste del tema oscuro no está verificado a nivel AA; el comportamiento real en un pendrive/USB no se probó. Estos límites quedan documentados en README.md "Límites conocidos".
 
+## Tanda 11 (publicación en GitHub) — estado real
+
+- Punto 2 `rust-version = "1.89"` en Cargo.toml: [HECHO] (commit 7d3db8e).
+  Cargo.lock ya versionado en git. ci.yml usa toolchain estable reciente en
+  windows-latest. No se pudo compilar contra 1.89 exactamente (entorno con
+  Rust 1.100.1), pero sí contra la estable instalada.
+- Punto 3 privacidad (rutas personales): [HECHO] (commit 66a2310). git grep
+  no encontró C:\Users\..., OneDrive ni nombres de empresa/usuario en los
+  archivos rastreados (solo la palabra común "Construida" en README.md:4).
+- Punto 4 documentación: [HECHO] (este commit). README con aviso de proyecto
+  personal sin auditoría externa, requisitos Rust 1.89+, compilación, uso GUI
+  y CLI, estructura portable, diseño criptográfico, "sin recuperación de
+  contraseña", límites conocidos (egui historial de edición, borrado no seguro
+  en SSD/pendrive, GUI sin auditoría de contraste). CHANGELOG.md 0.2.0 creado.
+  NOTAS_DEV.md: estado real, sin afirmar lo no verificado.
+- Punto 5 build-release.ps1 con hash SHA-256: [SIN HACER] (pendiente).
+- Punto 6 publicar-limpio.ps1: [SIN HACER] (pendiente, no se ejecuta).
+- Punto 7 verificaciones (fmt, clippy, test, build -j 2, tree -d): [HECHO]
+  para el código actual; repetir tras el punto 5.
+- Punto 8 qué NO se ha podido comprobar: [DOCUMENTADO] en este archivo y
+  README.md (GUI sin display, contraste GUI sin auditar, pendrive real no
+  probado, cargo audit no instalado, CI real en GitHub no ejecutado).
+
 ## Commits finales
 - f9f6a48 TANDA 7: README y verificaciones finales
 - f6d40f8 TANDA 7: eliminar build-release.bat y research_findings.json

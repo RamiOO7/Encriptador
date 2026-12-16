@@ -1,5 +1,10 @@
 # Bóveda Cifrada
 
+> **Aviso importante:** este es un proyecto personal desarrollado sin auditoría
+> externa de criptografía ni seguridad. **No lo utilices para proteger datos
+> cuyo compromiso sea inaceptable sin una revisión independiente.**
+> Si pierdes la contraseña maestra, no hay forma de recuperar los datos.
+
 Aplicación de escritorio para cifrar archivos personales con una contraseña
 maestra única. Construida con Rust, eframe 0.29 + egui 0.29 + rfd 0.13.
 
@@ -56,7 +61,7 @@ Consideraciones al usar un pendrive o SSD:
 
 ## Requisitos
 
-- Rust toolchain estable.
+- Rust 1.89 o superior (se declara `rust-version = "1.89"` en Cargo.toml).
 - En Windows: objetivo de compilación nativo.
 
 ## Compilación
@@ -102,7 +107,7 @@ Opciones globales: `-d <carpeta>`, `--dry-run`, `-v`, `--quiet`,
   ejecutar.
 - La interfaz gráfica no se ha podido comprobar visualmente en este entorno
   (no hay display disponible); el contraste del tema oscuro no está verificado
-  a nivel AA.
+  a nivel AA ni se ha sometido a una auditoría de accesibilidad.
 - egui 0.29 mantiene su propio historial de deshogo/edición interno de cada
   `TextEdit`, por lo que la contraseña escrita puede permanecer en la memoria
   de egui aunque los buffers de la app se borren con `Zeroizing`.
