@@ -2360,25 +2360,31 @@ impl eframe::App for BovedaApp {
         }
 
         // Actividad de usuario para el auto-bloqueo.
-        // Cuenta pulsaciones de teclado, clics de ratón, movimiento del cursor y
-        // scroll: cualquier interacción reinicia la cuenta atrás. Si el
+        // Cuenta como actividad el movimiento del ratón, el scroll, las pulsaciones
+        // de teclado y clics, y cualquier operación en curso (extraer, verificar,
+        // añadir...): cualquiera de ellos reinicia la cuenta atrás. Si el
         // auto-bloqueo ya disparó y bloqueó la bóveda, no se reinicia el
-        // temporizador hasta que el usuario desbloquee explícitamente.
+        // temporizador hasta que el usuario desbloquee explícamente.
         if let Some(al) = &mut self.auto_lock {
             if !self.auto_lock_blocked {
                 let has_input = ctx.input(|i| {
                     i.raw.events.iter().any(|e| {
-                        !matches!(e, egui::Event::PointerMoved(_) | egui::Event::Touch { .. })
-                    }) || i
-                        .raw
-                        .events
-                        .iter()
-                        .any(|e| matches!(e, egui::Event::MouseWheel { .. }))
-                        || i.pointer.button_pressed(egui::PointerButton::Primary)
+                        matches!(
+                            e,
+                            egui::Event::PointerMoved(_)
+                                | egui::Event::Touch { .. }
+                                | egui::Event::MouseWheel { .. }
+                                | egui::Event::Key { .. }
+                                | egui::Event::Text { .. }
+                                | egui::Event::Copy
+                                | egui::Event::Paste(_)
+                                | egui::Event::Cut
+                        )
+                    }) || i.pointer.button_pressed(egui::PointerButton::Primary)
                         || i.pointer.button_pressed(egui::PointerButton::Secondary)
                         || i.pointer.button_pressed(egui::PointerButton::Middle)
                 });
-                if has_input {
+                if has_input || self.loading {
                     al.record_activity();
                     *self.watchdog_last_activity.lock().unwrap() = Instant::now();
                     self.watchdog_should_lock.store(false, Ordering::SeqCst);
