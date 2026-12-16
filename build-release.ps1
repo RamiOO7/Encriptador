@@ -54,4 +54,11 @@ if (Test-Path $srcExe) {
     exit 1
 }
 
+# Genera el hash SHA-256 del ejecutable, listo para adjuntar a un GitHub Release.
+$shaFile = Join-Path $distDir "boveda.exe.sha256"
+$hash = Get-FileHash -Path $dstExe -Algorithm SHA256
+$nombreExe = Split-Path $dstExe -Leaf
+"$($hash.Hash)  $nombreExe" | Out-File -FilePath $shaFile -Encoding utf8
+Write-Host "Hash SHA-256 generado en: $shaFile" -ForegroundColor Green
+
 Write-Host "=== Listo ===" -ForegroundColor Cyan
