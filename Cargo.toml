@@ -2,6 +2,7 @@
 name = "boveda"
 version = "0.4.0"
 edition = "2021"
+rust-version = "1.89"
 description = "Bóveda cifrada personal con contraseña única (Argon2id + AES-256-GCM)"
 
 [dependencies]
