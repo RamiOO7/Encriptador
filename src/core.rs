@@ -58,19 +58,6 @@ const PASSWORD_LOCKOUT_MAX_SECS: u64 = 60; // tope máximo de bloqueo
 
 pub(crate) type Key = Zeroizing<[u8; 32]>;
 
-/// Política de vaciado de `Descargas_Boveda` al bloquear la bóveda o cerrar la app.
-#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum VaciarDescargas {
-    #[default]
-    /// Preguntar al usuario (al bloquear manualmente se muestra una confirmación;
-    /// al cerrar la ventana no hay diálogo fiable, así que se avisa al desbloquear).
-    Preguntar,
-    /// Vaciar siempre sin preguntar.
-    Siempre,
-    /// Nunca vaciar; los archivos quedan y se avisa al desbloquear.
-    Nunca,
-}
-
 /// Retardo de bloqueo exponencial con tope máximo y sin overflow.
 /// `failed` = número de fallos consecutivos (1 = primer fallo).
 pub(crate) fn lockout_delay_secs(failed: u32) -> u64 {
@@ -91,20 +78,6 @@ pub(crate) struct Config {
     pub(crate) show_progress: Option<bool>,
     pub(crate) verbosity: Option<u8>,
     pub(crate) interactive: Option<bool>,
-
-    /// Tema oscuro de la interfaz gráfica.
-    pub(crate) dark_mode: Option<bool>,
-    /// Segundos de auto-bloqueo por inactividad (0 = desactivado).
-    pub(crate) auto_lock_secs: Option<u64>,
-
-    /// Qué hacer con los archivos descifrados de `Descargas_Boveda` al bloquear
-    /// o cerrar la bóveda (defecto: `Preguntar`).
-    pub(crate) vaciar_descargas: Option<VaciarDescargas>,
-
-    /// Qué hacer con los archivos descifrados de `Descargas_Boveda` al bloquear
-    /// por inactividad (auto-bloqueo). Defecto: `Preguntar`, que no vacía
-    /// inmediatamente y avisa al usuario al volver a desbloquear.
-    pub(crate) vaciar_descargas_autolock: Option<VaciarDescargas>,
 }
 
 /// Ruta del archivo de configuracion: junto al ejecutable (modo portable,
@@ -149,25 +122,6 @@ pub(crate) fn get_vault_path(cli_vault: &Path, config: &Config) -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| config.vault_path.clone().map(PathBuf::from))
         .unwrap_or_else(default_vault_dir)
-}
-
-/// Segundos de auto-bloqueo efectivos: valor de configuración o el defecto
-/// de 10 minutos (0 = desactivado).
-pub(crate) fn auto_lock_seconds(config: &Config) -> u64 {
-    config.auto_lock_secs.unwrap_or(AUTO_LOCK_DEFAULT_SECS)
-}
-
-/// Política efectiva de vaciado de `Descargas_Boveda` para la configuración
-/// dada (defecto: `Preguntar` cuando no hay valor guardado).
-pub(crate) fn politica_vaciar_descargas(config: &Config) -> VaciarDescargas {
-    config.vaciar_descargas.unwrap_or_default()
-}
-
-/// Política efectiva de vaciado de `Descargas_Boveda` al bloquear por
-/// inactividad (auto-bloqueo). Defecto: `Preguntar`, que no vacía
-/// inmediatamente y avisa al usuario al volver a desbloquear.
-pub(crate) fn politica_vaciar_descargas_autolock(config: &Config) -> VaciarDescargas {
-    config.vaciar_descargas_autolock.unwrap_or_default()
 }
 
 fn verbosity_level(config: &Config) -> u8 {
@@ -1552,25 +1506,6 @@ pub(crate) fn remove_download(dir: &Path, rel_path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Vacía la carpeta de descargas `Descargas_Boveda` eliminando todos los archivos
-/// que contiene (no subcarpetas). Los archivos descifrados no deben quedar
-/// sin cifrar cuando la bóveda se bloquea o se cierra la app.
-/// Devuelve el número de archivos que no se pudieron eliminar (quedan sin cifrar).
-pub(crate) fn empty_downloads_dir(dir: &Path) -> Result<u64> {
-    let mut remaining = 0u64;
-    if !dir.exists() {
-        return Ok(0);
-    }
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.is_file() && fs::remove_file(&path).is_err() {
-            remaining += 1;
-        }
-    }
-    Ok(remaining)
-}
-
 /// Abre un archivo con la aplicación predeterminada del sistema.
 /// En Windows usa `ShellExecuteW` (más integrado que lanzar `explorer`).
 pub(crate) fn open_file(path: &Path) -> Result<()> {
@@ -1633,62 +1568,6 @@ pub(crate) fn show_in_folder(path: &Path) -> Result<()> {
 
 // ---------- Auto-bloqueo por inactividad ----------
 
-/// Valor por defecto del temporizador de auto-bloqueo: 10 minutos (0 = desactivado).
-pub(crate) const AUTO_LOCK_DEFAULT_SECS: u64 = 600;
-
-/// Temporizador de auto-bloqueo por inactividad.
-/// El reloj es inyectable para pruebas. La cuenta atrás de la GUI no cuenta como actividad.
-pub(crate) struct AutoLock {
-    delay_secs: u64,
-    last_activity: Instant,
-    now: Box<dyn Fn() -> Instant>,
-}
-
-impl AutoLock {
-    pub(crate) fn new(delay_secs: u64) -> Self {
-        Self::with_clock(delay_secs, Instant::now)
-    }
-
-    pub(crate) fn with_clock<F: Fn() -> Instant + 'static>(delay_secs: u64, now_fn: F) -> Self {
-        let now = now_fn();
-        Self {
-            delay_secs,
-            last_activity: now,
-            now: Box::new(now_fn),
-        }
-    }
-
-    /// Registra actividad real (ratón, teclado, clics, arrastre, operación en curso).
-    pub(crate) fn record_activity(&mut self) {
-        self.last_activity = (self.now)();
-    }
-
-    /// Segundos transcurridos desde la última actividad.
-    pub(crate) fn elapsed_secs(&self) -> u64 {
-        (self.now)().duration_since(self.last_activity).as_secs()
-    }
-
-    /// Segundos que quedan antes del bloqueo.
-    pub(crate) fn remaining_secs(&self) -> u64 {
-        self.delay_secs.saturating_sub(self.elapsed_secs())
-    }
-
-    pub(crate) fn is_enabled(&self) -> bool {
-        self.delay_secs > 0
-    }
-
-    /// Debe bloquearse ahora porque la inactividad superó el retardo.
-    pub(crate) fn should_lock(&self) -> bool {
-        self.is_enabled() && self.remaining_secs() == 0
-    }
-}
-
-impl Default for AutoLock {
-    fn default() -> Self {
-        Self::new(AUTO_LOCK_DEFAULT_SECS)
-    }
-}
-
 // ---------- TESTS ----------
 
 #[cfg(test)]
@@ -1696,7 +1575,6 @@ mod tests {
     use super::*;
     use serial_test::serial;
     use std::env;
-    use std::sync::{Arc, Mutex};
     use tempfile::{tempdir, TempDir};
 
     fn setup_test_vault() -> (tempfile::TempDir, PathBuf, Zeroizing<String>, Config) {
@@ -2410,48 +2288,6 @@ mod tests {
     }
 
     #[test]
-    fn test_auto_lock_default_delay() {
-        assert_eq!(AUTO_LOCK_DEFAULT_SECS, 600);
-        let al = AutoLock::new(0);
-        assert!(!al.is_enabled());
-    }
-
-    #[test]
-    fn test_auto_lock_no_bloquea_a_599() {
-        let ahora = Arc::new(Mutex::new(Instant::now()));
-        let ahora_c = ahora.clone();
-        let al = AutoLock::with_clock(600, move || *ahora_c.lock().unwrap());
-        assert!(!al.should_lock());
-        *ahora.lock().unwrap() += Duration::from_secs(599);
-        assert!(!al.should_lock(), "a los 599 s no debe bloquear");
-    }
-
-    #[test]
-    fn test_auto_lock_bloquea_a_600() {
-        let ahora = Arc::new(Mutex::new(Instant::now()));
-        let ahora_c = ahora.clone();
-        let al = AutoLock::with_clock(600, move || *ahora_c.lock().unwrap());
-        assert!(!al.should_lock());
-        *ahora.lock().unwrap() += Duration::from_secs(600);
-        assert!(al.should_lock(), "a los 600 s debe bloquear");
-    }
-
-    #[test]
-    fn test_auto_lock_actividad_reinicia_contador() {
-        let ahora = Arc::new(Mutex::new(Instant::now()));
-        let ahora_c = ahora.clone();
-        let mut al = AutoLock::with_clock(600, move || *ahora_c.lock().unwrap());
-        *ahora.lock().unwrap() += Duration::from_secs(600);
-        assert!(al.should_lock());
-
-        al.record_activity();
-        assert!(!al.should_lock(), "la actividad reinicia el contador");
-
-        *ahora.lock().unwrap() += Duration::from_secs(599);
-        assert!(!al.should_lock());
-    }
-
-    #[test]
     fn test_list_downloads_lista_archivos_directos() {
         let tmp = TempDir::new().unwrap();
         fs::write(tmp.path().join("a.txt"), b"hola").unwrap();
@@ -2482,40 +2318,5 @@ mod tests {
         fs::write(tmp.path().join("a.txt"), b"hola").unwrap();
         remove_download(tmp.path(), "a.txt").unwrap();
         assert!(!tmp.path().join("a.txt").exists());
-    }
-
-    #[test]
-    fn test_politica_vaciar_descargas_por_defecto_es_preguntar() {
-        assert_eq!(
-            politica_vaciar_descargas(&Config::default()),
-            VaciarDescargas::Preguntar
-        );
-    }
-
-    #[test]
-    fn test_politica_vaciar_descargas_desde_config() {
-        let cfg = Config {
-            vaciar_descargas: Some(VaciarDescargas::Siempre),
-            ..Default::default()
-        };
-        assert_eq!(politica_vaciar_descargas(&cfg), VaciarDescargas::Siempre);
-        let cfg = Config {
-            vaciar_descargas: Some(VaciarDescargas::Nunca),
-            ..Default::default()
-        };
-        assert_eq!(politica_vaciar_descargas(&cfg), VaciarDescargas::Nunca);
-        let cfg = Config::default();
-        assert_eq!(politica_vaciar_descargas(&cfg), VaciarDescargas::Preguntar);
-    }
-
-    #[test]
-    fn test_empty_downloads_dir_borra_archivos_y_devuelve_cero_restantes() {
-        let tmp = TempDir::new().unwrap();
-        fs::write(tmp.path().join("a.txt"), b"hola").unwrap();
-        fs::write(tmp.path().join("b.txt"), b"mundo").unwrap();
-
-        let restantes = empty_downloads_dir(tmp.path()).unwrap();
-        assert_eq!(restantes, 0);
-        assert_eq!(list_downloads(tmp.path()).unwrap().len(), 0);
     }
 }

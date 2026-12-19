@@ -18,9 +18,7 @@ use std::{
     time::Duration,
 };
 
-use crate::core::{
-    auto_lock_seconds, get_vault_path, load_config, print_info, print_success, Config,
-};
+use crate::core::{get_vault_path, load_config, print_info, print_success, Config};
 use crate::gui::BovedaApp;
 
 #[derive(Parser)]
@@ -248,7 +246,7 @@ fn main() -> Result<()> {
     if cli.gui || cli.cmd.is_none() {
         let config = load_config();
         let vault_path = get_vault_path(&cli.vault, &config);
-        return BovedaApp::run_gui(Some(vault_path), auto_lock_seconds(&config));
+        return BovedaApp::run_gui(Some(vault_path));
     }
 
     let mut config = load_config();

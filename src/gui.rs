@@ -4,11 +4,10 @@
 //! nunca `rpassword`/stdin y nunca mantiene la contraseña en `String` plano persistente.
 
 use crate::core::{
-    add_with_key, empty_downloads_dir, get_with_key, init_with_password, is_dangerous_extension,
-    list_downloads, load_config, lockout_delay_secs, open_file, passwd_with_password,
-    politica_vaciar_descargas, politica_vaciar_descargas_autolock, read_vault_key, remove_download,
-    rm_with_key, save_config, show_in_folder, validate_safe_name, verify_with_key, AutoLock,
-    Config, DownloadFile, Entry, VaciarDescargas, Vault, AUTO_LOCK_DEFAULT_SECS, MIN_PASS_LEN,
+    add_with_key, get_with_key, init_with_password, is_dangerous_extension, list_downloads,
+    lockout_delay_secs, open_file, passwd_with_password, read_vault_key, remove_download,
+    rm_with_key, show_in_folder, validate_safe_name, verify_with_key, Config, DownloadFile, Entry,
+    Vault, MIN_PASS_LEN,
 };
 use crate::paths::{downloads_boveda_dir, ensure_blocked_files_file, vault_dir_from};
 use anyhow::{bail, Result};
@@ -18,10 +17,6 @@ use indicatif::HumanBytes;
 use rfd::FileDialog;
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
-};
 use std::thread;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
@@ -31,7 +26,6 @@ use zeroize::Zeroizing;
 // └─────────────────────────────────────────────────────────────────────────────┘
 const COLOR_PRIMARIO: egui::Color32 = egui::Color32::from_rgb(79, 70, 229); // índigo-vívido #4f46e5
 const COLOR_PRIMARIO_HOVER: egui::Color32 = egui::Color32::from_rgb(67, 56, 202);
-const COLOR_PRIMARIO_SUAVE: egui::Color32 = egui::Color32::from_rgb(165, 180, 252);
 const COLOR_TARJETA: egui::Color32 = egui::Color32::from_rgb(241, 245, 249); // slate-50 muy claro #f1f5f9
 const COLOR_TARJETA_OSCURO: egui::Color32 = egui::Color32::from_rgb(226, 232, 240);
 const COLOR_TARJETA_BORDE: egui::Color32 = egui::Color32::from_rgb(203, 213, 225); // slate-300
@@ -57,8 +51,6 @@ enum Screen {
     Downloads,
     /// Cambio de contraseña maestra.
     ChangePassword,
-    /// Configuración de la app (tema oscuro, auto-bloqueo...).
-    Settings,
 }
 
 /// Resultado de una operación criptográfica en segundo plano.
@@ -101,9 +93,6 @@ pub(crate) struct BovedaApp {
     vault_key: Option<Zeroizing<[u8; 32]>>,
     files: Vec<Entry>,
     worker: WorkerState,
-    /// Auto-bloqueo por inactividad (`None` si está desactivado).
-    auto_lock: Option<AutoLock>,
-
     // Formularios de contraseña.
     // Los buffers de edición son Zeroizing para no dejar la contraseña en un
     // String plano persistente. Nota: egui 0.29 mantiene su propio historial de
@@ -148,15 +137,6 @@ pub(crate) struct BovedaApp {
     // Aviso si no se pudo crear ARCHIVOS_BLOQUEADOS.txt al arrancar.
     blocked_files_error: Option<String>,
 
-    // Archivos que quedaron sin cifrar en Descargas_Boveda tras vaciarla al
-    // bloquear/cerrar la bóveda. Si es > 0, se muestra un aviso en pantalla.
-    downloads_left: u64,
-
-    // Confirmación de vaciado pendiente antes de bloquear (política "Preguntar"):
-    // motivo con el que se bloqueará tras aceptar y lista de archivos a mostrar.
-    bloqueo_pendiente: Option<String>,
-    descargas_para_confirmar: Vec<String>,
-
     // Eliminar con confirmación (ventana): archivos de la bóveda pendientes de
     // borrar tras aceptar el diálogo de confirmación.
     pending_remove: Option<Vec<String>>,
@@ -170,18 +150,6 @@ pub(crate) struct BovedaApp {
     change_old_buffer: Zeroizing<String>,
     change_new_buffer: Zeroizing<String>,
     change_new_confirm_buffer: Zeroizing<String>,
-
-    // Auto-bloqueo ya disparó (bóveda bloqueada por inactividad): no reiniciar el
-    // temporizador hasta que el usuario desbloquee explícamente.
-    auto_lock_blocked: bool,
-
-    // Hilo vigilante para ventanas minimizadas: comparte la última actividad
-    // con el hilo de la GUI y señala cuándo debe bloquearse.
-    watchdog_last_activity: Arc<Mutex<Instant>>,
-    watchdog_should_lock: Arc<AtomicBool>,
-
-    // Configuración de la app (verbosidad, progreso, interactividad...).
-    config: Config,
 }
 
 impl Default for BovedaApp {
@@ -192,7 +160,6 @@ impl Default for BovedaApp {
             vault_key: None,
             files: Vec::new(),
             worker: WorkerState::new(),
-            auto_lock: None,
             password: Zeroizing::new(String::new()),
             password_confirm: Zeroizing::new(String::new()),
             password_buffer: Zeroizing::new(String::new()),
@@ -214,9 +181,6 @@ impl Default for BovedaApp {
             sort_reverse: false,
             pending_open: None,
             blocked_files_error: None,
-            downloads_left: 0,
-            bloqueo_pendiente: None,
-            descargas_para_confirmar: Vec::new(),
             pending_remove: None,
             pending_remove_download: None,
             change_old_password: Zeroizing::new(String::new()),
@@ -225,10 +189,6 @@ impl Default for BovedaApp {
             change_old_buffer: Zeroizing::new(String::new()),
             change_new_buffer: Zeroizing::new(String::new()),
             change_new_confirm_buffer: Zeroizing::new(String::new()),
-            auto_lock_blocked: false,
-            watchdog_last_activity: Arc::new(Mutex::new(Instant::now())),
-            watchdog_should_lock: Arc::new(AtomicBool::new(false)),
-            config: Config::default(),
         }
     }
 }
@@ -414,26 +374,6 @@ impl BovedaApp {
                             ui.colored_label(COLOR_ADVERTENCIA, err);
                         }
 
-                        if self.downloads_left > 0 {
-                            ui.add_space(8.0);
-                            ui.colored_label(
-                                COLOR_ADVERTENCIA,
-                                format!(
-                                    "Quedan {} archivo(s) sin cifrar en Descargas_Boveda.",
-                                    self.downloads_left
-                                ),
-                            );
-                            if ui
-                                .button(
-                                    egui::RichText::new("Vaciar Descargas_Boveda ahora").small(),
-                                )
-                                .clicked()
-                            {
-                                self.vaciar_descargas_ahora();
-                                self.reload_downloads();
-                            }
-                        }
-
                         ui.add_space(22.0);
                         ui.label(
                             egui::RichText::new(format!(
@@ -604,7 +544,7 @@ impl BovedaApp {
 
         let vault_path = self.vault_path.clone();
         let password = self.password.clone();
-        let config = self.config.clone();
+        let config = Config::default();
         let tx = self.worker.tx.clone();
         self.loading = true;
         self.progress = Some((0.0, "Creando bóveda...".to_string()));
@@ -664,8 +604,6 @@ impl BovedaApp {
         self.clear_password_fields();
         self.failed_attempts = 0;
         self.locked_until = None;
-        self.auto_lock_blocked = false;
-        self.watchdog_should_lock.store(false, Ordering::SeqCst);
         self.screen = Screen::Main;
         self.selected_files.clear();
         self.reload_files();
@@ -673,57 +611,14 @@ impl BovedaApp {
         Ok(())
     }
 
-    /// Bloquea la bóveda de forma centralizada: zeroiza clave y contraseña,
-    /// vacía lista y selección, limpia descargas y el estado de egui (memoria e
-    /// historial de deshacer de los TextEdit), y muestra el motivo dado.
-    /// Se usa tanto desde el botón "Bloquear" como desde el auto-bloqueo por
-    /// inactividad y desde el hilo vigilante de ventanas minimizadas.
-    /// Bloquea la bóveda de forma centralizada: zeroiza clave y contraseña,
-    /// vacía lista y selección, limpia descargas y el estado de egui (memoria e
-    /// historial de deshacer de los TextEdit), y muestra el motivo dado.
-    /// Se usa tanto desde el botón "Bloquear" como desde el auto-bloqueo por
-    /// inactividad y desde el hilo vigilante de ventanas minimizadas.
-    ///
-    /// Antes de bloquear se respeta la política de vaciado de `Descargas_Boveda`.
-    /// `es_autolock` distingue el bloqueo manual (usa `vaciar_descargas`) del
-    /// auto-bloqueo por inactividad (usa `vaciar_descargas_autolock`).
-    /// Con `Preguntar` se deja `bloqueo_pendiente` para mostrar el modal de
-    /// confirmación (con la lista de archivos) en el siguiente fotograma; el
-    /// bloqueo real se ejecuta entonces en `ejecutar_bloqueo`.
-    fn lock_now(&mut self, ctx: &egui::Context, motivo: &str, es_autolock: bool) {
-        let dir = downloads_boveda_dir();
-        let archivos: Vec<String> = list_downloads(&dir)
-            .ok()
-            .map(|v| v.into_iter().map(|f| f.name).collect())
-            .unwrap_or_default();
-        let hay_archivos = !archivos.is_empty();
-
-        if hay_archivos {
-            let politica = if es_autolock {
-                politica_vaciar_descargas_autolock(&self.config)
-            } else {
-                politica_vaciar_descargas(&self.config)
-            };
-            match politica {
-                VaciarDescargas::Siempre => self.vaciar_descargas_ahora(),
-                VaciarDescargas::Nunca => {
-                    self.downloads_left = archivos.len() as u64;
-                }
-                VaciarDescargas::Preguntar => {
-                    // No bloquear todavía: esperar la respuesta del modal de confirmación.
-                    self.bloqueo_pendiente = Some(motivo.to_string());
-                    self.descargas_para_confirmar = archivos;
-                    return;
-                }
-            }
-        }
-
+    /// Bloquea la bóveda: zeroiza clave y contraseña, vacía lista y selección,
+    /// limpia descargas y el estado de egui, y vuelve a la pantalla de inicio.
+    fn lock_now(&mut self, ctx: &egui::Context, motivo: &str) {
         self.ejecutar_bloqueo(ctx, motivo);
     }
 
     /// Ejecuta el bloqueo propiamente dicho: zeroiza credenciales, cambia a
-    /// pantalla de inicio y muestra el motivo (o el aviso de archivos
-    /// restantes en Descargas_Boveda).
+    /// pantalla de inicio y muestra el motivo dado.
     fn ejecutar_bloqueo(&mut self, ctx: &egui::Context, motivo: &str) {
         self.vault_key = None;
         self.screen = Screen::Start;
@@ -732,140 +627,12 @@ impl BovedaApp {
         self.clear_password_fields();
         self.downloads.clear();
         self.selected_download = None;
-        self.auto_lock_blocked = true;
 
         // Limpiar estado de egui: memoria y todo el historial de deshacer de
         // los campos de edición (para no dejar rastros de contraseña en pantalla).
         ctx.memory_mut(|mem| mem.data.clear());
 
-        if self.downloads_left == 0 {
-            self.set_status(motivo, false);
-        } else {
-            self.set_status(
-                &format!(
-                    "Quedan {} archivo(s) sin cifrar en Descargas_Boveda.",
-                    self.downloads_left
-                ),
-                false,
-            );
-        }
-    }
-
-    /// Vacía `Descargas_Boveda` ahora y actualiza `downloads_left` con los
-    /// archivos que no se pudieron borrar (quedaron sin cifrar).
-    fn vaciar_descargas_ahora(&mut self) {
-        match empty_downloads_dir(&downloads_boveda_dir()) {
-            Ok(0) => {
-                self.downloads_left = 0;
-            }
-            Ok(remaining) => {
-                self.downloads_left = remaining;
-                self.set_status(
-                    &format!("Quedan {remaining} archivo(s) sin cifrar en Descargas_Boveda.",),
-                    false,
-                );
-            }
-            Err(e) => {
-                self.downloads_left = 0;
-                self.set_status(&format!("No se pudo vaciar Descargas_Boveda: {e}"), true);
-            }
-        }
-    }
-
-    /// Modal de confirmación: lista los archivos sin cifrar de
-    /// `Descargas_Boveda` y pide al usuario que confirme el vaciado antes de
-    /// bloquear la bóveda (política "Preguntar"). `resultado` se resuelve tras
-    /// cerrar el modal para evitar pedir `self` prestado dos veces dentro del
-    /// cierre de `egui::Window::show`.
-    fn draw_confirmar_bloqueo_modal(&mut self, ctx: &egui::Context) {
-        let archivos = self.descargas_para_confirmar.clone();
-        let mut resultado: Option<bool> = None;
-        egui::Window::new("Confirmar bloqueo")
-            .title_bar(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(COLOR_TARJETA)
-                    .stroke(egui::Stroke::new(1.0_f32, COLOR_TARJETA_BORDE))
-                    .rounding(16.0)
-                    .inner_margin(24.0)
-                    .show(ui, |ui| {
-                        ui.set_width(420.0);
-                        ui.heading(
-                            egui::RichText::new("⚠ Confirmar bloqueo").color(COLOR_PRIMARIO),
-                        );
-                        ui.add_space(8.0);
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Hay {} archivo(s) sin cifrar en Descargas_Boveda:",
-                                archivos.len()
-                            ))
-                            .color(COLOR_TEXTO),
-                        );
-                        ui.add_space(8.0);
-                        egui::ScrollArea::vertical()
-                            .max_height(160.0)
-                            .show(ui, |ui| {
-                                for nombre in archivos {
-                                    ui.label(
-                                        egui::RichText::new(format!("• {nombre}"))
-                                            .small()
-                                            .color(COLOR_TEXTO_MENOR),
-                                    );
-                                }
-                            });
-                        ui.add_space(16.0);
-                        ui.label(
-                            egui::RichText::new(
-                                "¿Vaciar esta carpeta y bloquear la bóveda? Los archivos \
-                                 descifrados no deben quedar sin cifrar.",
-                            )
-                            .small()
-                            .color(COLOR_TEXTO_SUAVE),
-                        );
-                        ui.add_space(16.0);
-                        ui.horizontal(|ui| {
-                            let btn_vaciar = egui::Button::new(
-                                egui::RichText::new("Vaciar y bloquear")
-                                    .strong()
-                                    .color(egui::Color32::WHITE),
-                            )
-                            .fill(COLOR_ERROR)
-                            .rounding(10.0)
-                            .min_size(egui::Vec2::new(140.0, 36.0));
-                            if ui.add(btn_vaciar).clicked() {
-                                resultado = Some(true);
-                            }
-                            ui.add_space(12.0);
-                            if ui.button("Cancelar").clicked() {
-                                resultado = Some(false);
-                            }
-                        });
-                    });
-            });
-        match resultado {
-            Some(true) => {
-                let motivo = self
-                    .bloqueo_pendiente
-                    .take()
-                    .unwrap_or_else(|| "Bóveda bloqueada.".to_string());
-                self.descargas_para_confirmar.clear();
-                self.vaciar_descargas_ahora();
-                self.ejecutar_bloqueo(ctx, &motivo);
-            }
-            Some(false) | None => {
-                self.bloqueo_pendiente.take();
-                self.descargas_para_confirmar.clear();
-                if let Some(false) = resultado {
-                    self.set_status(
-                        "Bloqueo cancelado: hay archivos sin cifrar en Descargas_Boveda.",
-                        false,
-                    );
-                }
-            }
-        }
+        self.set_status(motivo, false);
     }
 
     /// Modal de confirmación para eliminar varios archivos de la bóveda.
@@ -1049,7 +816,7 @@ impl BovedaApp {
                     .fill(COLOR_PRIMARIO_HOVER)
                     .min_size(egui::Vec2::new(100.0, 38.0));
                     if ui.add(btn_bloquear).clicked() {
-                        self.lock_now(ctx, "Bóveda bloqueada.", false);
+                        self.lock_now(ctx, "Bóveda bloqueada.");
                     }
                     ui.add_space(12.0);
                     ui.label(
@@ -1063,27 +830,6 @@ impl BovedaApp {
                         .color(egui::Color32::WHITE)
                         .strong(),
                     );
-                    if let Some(al) = &self.auto_lock {
-                        if al.is_enabled() && self.vault_key.is_some() && al.remaining_secs() > 0 {
-                            ui.add_space(16.0);
-                            let restante = al.remaining_secs();
-                            let minutos = restante / 60;
-                            let segundos = restante % 60;
-                            let color = if restante <= 60 {
-                                COLOR_ADVERTENCIA
-                            } else {
-                                COLOR_PRIMARIO_SUAVE
-                            };
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "⏳ {:02}:{:02} para bloqueo automático",
-                                    minutos, segundos
-                                ))
-                                .color(color)
-                                .strong(),
-                            );
-                        }
-                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self.loading {
                             if let Some((frac, msg)) = &self.progress {
@@ -1171,10 +917,6 @@ impl BovedaApp {
             if style_btn(ui, "📥 Descargas", COLOR_PRIMARIO) {
                 self.screen = Screen::Downloads;
                 self.reload_downloads();
-            }
-            if style_btn(ui, "⚙ Configuración", COLOR_PRIMARIO) {
-                self.screen = Screen::Settings;
-                self.clear_status();
             }
         });
 
@@ -1355,7 +1097,7 @@ impl BovedaApp {
         };
         let key = Zeroizing::new(key_ref.clone());
         let vault_path = self.vault_path.clone();
-        let config = self.config.clone();
+        let config = Config::default();
         let tx = self.worker.tx.clone();
         let tx_progress = tx.clone();
         self.loading = true;
@@ -1426,7 +1168,7 @@ impl BovedaApp {
         let vault_path = self.vault_path.clone();
         let tx = self.worker.tx.clone();
         let tx_progress = tx.clone();
-        let config = self.config.clone();
+        let config = Config::default();
         self.loading = true;
         self.progress = Some((0.0, "Extrayendo...".to_string()));
 
@@ -1468,7 +1210,7 @@ impl BovedaApp {
         let vault_path = self.vault_path.clone();
         let tx = self.worker.tx.clone();
         let tx_progress = tx.clone();
-        let config = self.config.clone();
+        let config = Config::default();
         self.loading = true;
         self.progress = Some((0.0, "Verificando integridad...".to_string()));
 
@@ -1504,7 +1246,7 @@ impl BovedaApp {
         let key = Zeroizing::new(key_ref.clone());
         let vault_path = self.vault_path.clone();
         let tx = self.worker.tx.clone();
-        let config = self.config.clone();
+        let config = Config::default();
         self.loading = true;
         self.progress = Some((0.0, "Eliminando...".to_string()));
 
@@ -1744,10 +1486,6 @@ impl BovedaApp {
                         };
 
                         if style_btn(ui, "🔄 Actualizar", COLOR_PRIMARIO) {
-                            self.reload_downloads();
-                        }
-                        if style_btn(ui, "🗑 Vaciar carpeta", COLOR_ERROR) {
-                            self.vaciar_descargas_ahora();
                             self.reload_downloads();
                         }
                         if style_btn(ui, "⬇ Abrir seleccionado", COLOR_PRIMARIO) {
@@ -2024,165 +1762,6 @@ impl BovedaApp {
         });
     }
 
-    /// Pantalla de ajustes: tema oscuro y tiempo de auto-bloqueo.
-    fn draw_settings_screen(&mut self, ui: &mut egui::Ui) {
-        ui.vertical_centered(|ui| {
-            ui.add_space(8.0);
-
-            egui::Frame::none()
-                .fill(COLOR_TARJETA)
-                .stroke(egui::Stroke::new(1.0_f32, COLOR_TARJETA_BORDE))
-                .rounding(20.0)
-                .inner_margin(30.0)
-                .outer_margin(24.0)
-                .shadow(egui::epaint::Shadow {
-                    offset: egui::Vec2::new(0.0, 16.0),
-                    blur: 32.0,
-                    spread: 2.0,
-                    color: egui::Color32::from_black_alpha(50),
-                })
-                .show(ui, |ui| {
-                    ui.set_width(400.0);
-                    ui.vertical_centered(|ui| {
-                        ui.heading(
-                            egui::RichText::new("⚙ Ajustes")
-                                .color(COLOR_PRIMARIO)
-                                .strong(),
-                        );
-                        ui.add_space(6.0);
-                        ui.label(
-                            egui::RichText::new("Personaliza la apariencia y el comportamiento.")
-                                .color(COLOR_TEXTO_SUAVE)
-                                .small(),
-                        );
-                        ui.add_space(20.0);
-
-                        // Tema oscuro.
-                        let mut oscuro = self.config.dark_mode.unwrap_or(false);
-                        if ui.checkbox(&mut oscuro, "Tema oscuro").changed() {
-                            self.config.dark_mode = Some(oscuro);
-                        }
-                        ui.add_space(12.0);
-
-                        // Tiempo de auto-bloqueo por inactividad.
-                        let mut segundos =
-                            self.config.auto_lock_secs.unwrap_or(AUTO_LOCK_DEFAULT_SECS);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(
-                                    "Auto-bloqueo tras (segundos, 0 = desactivado):",
-                                )
-                                .color(COLOR_TEXTO)
-                                .small(),
-                            );
-                            ui.add(
-                                egui::DragValue::new(&mut segundos)
-                                    .range(0..=3600)
-                                    .speed(1.0),
-                            );
-                        });
-                        if segundos != self.config.auto_lock_secs.unwrap_or(AUTO_LOCK_DEFAULT_SECS)
-                        {
-                            self.config.auto_lock_secs = Some(segundos);
-                        }
-                        ui.add_space(12.0);
-
-                        // Política de vaciado de Descargas_Boveda al bloquear o cerrar la app.
-                        let antes = self.config.vaciar_descargas.unwrap_or_default();
-                        let mut politica = antes;
-                        ui.label(
-                            egui::RichText::new("Vaciar Descargas_Boveda al bloquear o cerrar:")
-                                .color(COLOR_TEXTO)
-                                .small(),
-                        );
-                        egui::ComboBox::from_label("")
-                            .selected_text(texto_politica_vaciar(politica))
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut politica,
-                                    VaciarDescargas::Siempre,
-                                    "Siempre",
-                                );
-                                ui.selectable_value(&mut politica, VaciarDescargas::Nunca, "Nunca");
-                                ui.selectable_value(
-                                    &mut politica,
-                                    VaciarDescargas::Preguntar,
-                                    "Preguntar (avisar al desbloquear)",
-                                );
-                            });
-                        if politica != antes {
-                            self.config.vaciar_descargas = Some(politica);
-                        }
-                        ui.add_space(12.0);
-
-                        // Política de vaciado al bloquear por inactividad (auto-bloqueo).
-                        let antes_auto = self.config.vaciar_descargas_autolock.unwrap_or_default();
-                        let mut politica_auto = antes_auto;
-                        ui.label(
-                            egui::RichText::new(
-                                "Vaciar Descargas_Boveda al bloquear por inactividad:",
-                            )
-                            .color(COLOR_TEXTO)
-                            .small(),
-                        );
-                        egui::ComboBox::from_label("")
-                            .selected_text(texto_politica_vaciar(politica_auto))
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut politica_auto,
-                                    VaciarDescargas::Siempre,
-                                    "Siempre",
-                                );
-                                ui.selectable_value(
-                                    &mut politica_auto,
-                                    VaciarDescargas::Nunca,
-                                    "Nunca",
-                                );
-                                ui.selectable_value(
-                                    &mut politica_auto,
-                                    VaciarDescargas::Preguntar,
-                                    "Preguntar (avisar al desbloquear)",
-                                );
-                            });
-                        if politica_auto != antes_auto {
-                            self.config.vaciar_descargas_autolock = Some(politica_auto);
-                        }
-                        ui.add_space(20.0);
-
-                        // Botón guardar.
-                        let btn_guardar = egui::Button::new(
-                            egui::RichText::new("Guardar")
-                                .color(egui::Color32::WHITE)
-                                .strong(),
-                        )
-                        .fill(COLOR_PRIMARIO)
-                        .rounding(12.0)
-                        .min_size(egui::Vec2::new(120.0, 44.0));
-                        if ui.add(btn_guardar).clicked() {
-                            if let Err(e) = save_config(&self.config) {
-                                self.set_status(&format!("No se pudo guardar: {e}"), true);
-                            } else {
-                                self.set_status("Configuración guardada.", false);
-                            }
-                        }
-
-                        ui.add_space(22.0);
-                        let btn_volver = egui::Button::new(
-                            egui::RichText::new("← Volver").color(COLOR_TEXTO_MENOR),
-                        )
-                        .rounding(12.0)
-                        .fill(COLOR_TARJETA_OSCURO)
-                        .stroke(egui::Stroke::new(1.0_f32, COLOR_TARJETA_BORDE))
-                        .min_size(egui::Vec2::new(120.0, 44.0));
-                        if ui.add(btn_volver).clicked() {
-                            self.screen = Screen::Main;
-                            self.clear_status();
-                        }
-                    });
-                });
-        });
-    }
-
     /// Cambia la contraseña maestra (no recifra los datos: solo re-envuelve la clave de bóveda).
     fn submit_change_password(&mut self) {
         if self.change_new_password != self.change_new_confirm {
@@ -2204,7 +1783,7 @@ impl BovedaApp {
         let vault_path = self.vault_path.clone();
         let old_pass = self.change_old_password.clone();
         let new_pass = self.change_new_password.clone();
-        let config = self.config.clone();
+        let config = Config::default();
         let tx = self.worker.tx.clone();
         self.loading = true;
         self.progress = Some((0.0, "Cambiando contraseña...".to_string()));
@@ -2230,40 +1809,14 @@ impl BovedaApp {
     }
 
     /// Punto de entrada de la app de escritorio.
-    pub(crate) fn run_gui(vault_dir: Option<PathBuf>, auto_lock_secs: u64) -> Result<()> {
+    pub(crate) fn run_gui(vault_dir: Option<PathBuf>) -> Result<()> {
         let vault_path = vault_dir.unwrap_or_else(|| vault_dir_from(None));
-        let config = load_config();
 
         // Crear ARCHIVOS_BLOQUEADOS.txt junto al exe antes de mostrar la ventana.
         // Si falla, no impide el arranque: se muestra un aviso en pantalla.
         let blocked_files_error = ensure_blocked_files_file()
             .err()
             .map(|e| format!("No se pudo crear ARCHIVOS_BLOQUEADOS.txt junto al ejecutable: {e}"));
-
-        let auto_lock = if auto_lock_secs > 0 {
-            Some(AutoLock::new(auto_lock_secs))
-        } else {
-            None
-        };
-
-        // Estado compartido entre el hilo de la GUI y el hilo vigilante de
-        // ventanas minimizadas (auto-bloqueo por inactividad).
-        let watchdog_last_activity = Arc::new(Mutex::new(Instant::now()));
-        let watchdog_should_lock = Arc::new(AtomicBool::new(false));
-
-        // Hilo vigilante: bloquea la bóveda tras `auto_lock_secs` de inactividad,
-        // también cuando la ventana está minimizada y egui no recibe eventos.
-        if auto_lock_secs > 0 {
-            let wd_last = Arc::clone(&watchdog_last_activity);
-            let wd_should = Arc::clone(&watchdog_should_lock);
-            thread::spawn(move || loop {
-                thread::sleep(Duration::from_secs(1));
-                let last = *wd_last.lock().unwrap();
-                if last.elapsed() >= Duration::from_secs(auto_lock_secs) {
-                    wd_should.store(true, Ordering::SeqCst);
-                }
-            });
-        }
 
         let native_options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default().with_icon(Self::app_icon()),
@@ -2275,11 +1828,7 @@ impl BovedaApp {
             Box::new(move |_cc| {
                 Ok(Box::new(BovedaApp {
                     vault_path: vault_path.clone(),
-                    auto_lock,
                     blocked_files_error,
-                    config,
-                    watchdog_last_activity: Arc::clone(&watchdog_last_activity),
-                    watchdog_should_lock: Arc::clone(&watchdog_should_lock),
                     ..Default::default()
                 }))
             }),
@@ -2341,78 +1890,12 @@ impl eframe::App for BovedaApp {
     /// así que con `Preguntar` (defecto) no se vacía automáticamente: se avisa
     /// al usuario al volver a desbloquear la bóveda.
     fn on_exit(&mut self, _ctx: Option<&eframe::glow::Context>) {
-        match politica_vaciar_descargas(&self.config) {
-            VaciarDescargas::Siempre => {
-                let _ = empty_downloads_dir(&downloads_boveda_dir());
-            }
-            VaciarDescargas::Nunca | VaciarDescargas::Preguntar => {}
-        }
+        // Sin configuración de vaciado: al cerrar la app no se borra nada
+        // automáticamente de Descargas_Boveda.
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_worker(ctx);
-
-        // Tema oscuro / claro según configuración (pantalla de Ajustes).
-        if self.config.dark_mode.unwrap_or(false) {
-            ctx.set_visuals(egui::Visuals::dark());
-        } else {
-            ctx.set_visuals(egui::Visuals::light());
-        }
-
-        // Actividad de usuario para el auto-bloqueo.
-        // Cuenta como actividad el movimiento del ratón, el scroll, las pulsaciones
-        // de teclado y clics, y cualquier operación en curso (extraer, verificar,
-        // añadir...): cualquiera de ellos reinicia la cuenta atrás. Si el
-        // auto-bloqueo ya disparó y bloqueó la bóveda, no se reinicia el
-        // temporizador hasta que el usuario desbloquee explícamente.
-        if let Some(al) = &mut self.auto_lock {
-            if !self.auto_lock_blocked {
-                let has_input = ctx.input(|i| {
-                    i.raw.events.iter().any(|e| {
-                        matches!(
-                            e,
-                            egui::Event::PointerMoved(_)
-                                | egui::Event::Touch { .. }
-                                | egui::Event::MouseWheel { .. }
-                                | egui::Event::Key { .. }
-                                | egui::Event::Text { .. }
-                                | egui::Event::Copy
-                                | egui::Event::Paste(_)
-                                | egui::Event::Cut
-                        )
-                    }) || i.pointer.button_pressed(egui::PointerButton::Primary)
-                        || i.pointer.button_pressed(egui::PointerButton::Secondary)
-                        || i.pointer.button_pressed(egui::PointerButton::Middle)
-                });
-                if has_input || self.loading {
-                    al.record_activity();
-                    *self.watchdog_last_activity.lock().unwrap() = Instant::now();
-                    self.watchdog_should_lock.store(false, Ordering::SeqCst);
-                }
-            }
-        }
-
-        // Auto-bloqueo por inactividad: bloquea de verdad al llegar a 0, ya sea por el
-        // temporizador de egui o por el hilo vigilante (ventana minimizada).
-        let watchdog_lock = self.watchdog_should_lock.load(Ordering::SeqCst);
-        if self.vault_key.is_some()
-            && (watchdog_lock || self.auto_lock.as_ref().is_some_and(|al| al.should_lock()))
-        {
-            self.lock_now(ctx, "Bóveda bloqueada por inactividad", true);
-        }
-
-        // Repintado: cada segundo mientras hay clave y auto-bloqueo activo (cuenta atrás visible).
-        // Cuando está bloqueada (sin clave) no hay repintado continuo.
-        if self.loading {
-            ctx.request_repaint();
-        }
-        if self.vault_key.is_some() {
-            if let Some(al) = &self.auto_lock {
-                if al.is_enabled() {
-                    ctx.request_repaint_after(Duration::from_secs(1));
-                }
-            }
-        }
 
         // Drag & drop: soltar archivos para añadirlos a la bóveda.
         if matches!(self.screen, Screen::Main) {
@@ -2432,11 +1915,6 @@ impl eframe::App for BovedaApp {
         // Diálogo de confirmación para abrir archivo potencialmente peligroso.
         if self.pending_open.is_some() {
             self.draw_confirm_open_modal(ctx);
-        }
-
-        // Diálogo de confirmación para vaciar Descargas_Boveda antes de bloquear.
-        if self.bloqueo_pendiente.is_some() {
-            self.draw_confirmar_bloqueo_modal(ctx);
         }
 
         // Confirmación de eliminación de archivos de la bóveda.
@@ -2479,17 +1957,6 @@ impl eframe::App for BovedaApp {
                 Screen::Main => self.draw_main_screen(ctx, ui),
                 Screen::Downloads => self.draw_downloads_screen(ui),
                 Screen::ChangePassword => self.draw_change_password_screen(ui),
-                Screen::Settings => self.draw_settings_screen(ui),
             });
-    }
-}
-
-/// Texto legible para mostrar en el selector de la política de vaciado de
-/// `Descargas_Boveda`.
-fn texto_politica_vaciar(politica: VaciarDescargas) -> &'static str {
-    match politica {
-        VaciarDescargas::Siempre => "Siempre",
-        VaciarDescargas::Nunca => "Nunca",
-        VaciarDescargas::Preguntar => "Preguntar (al desbloquear)",
     }
 }
