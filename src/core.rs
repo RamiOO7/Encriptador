@@ -1632,9 +1632,11 @@ pub(crate) fn remove_download(dir: &Path, rel_path: &str) -> Result<()> {
 }
 
 /// Vacía la carpeta de descargas `Descargas_Boveda` eliminando todos los archivos
-/// que contiene (no subcarpetas). Los archivos descifrados no deben quedar
-/// sin cifrar cuando la bóveda se bloquea o se cierra la app.
-/// Devuelve el número de archivos que no se pudieron eliminar (quedan sin cifrar).
+/// y subcarpetas que contiene. Los archivos descifrados no deben quedar sin
+/// cifrar cuando la bóveda se bloquea o se cierra la app.
+/// Nunca sigue enlaces simbólicos ni puntos de unión: borra solo el vínculo,
+/// nunca el destino al que apunta (podría estar fuera de la carpeta).
+/// Devuelve el número de elementos que no se pudieron eliminar (quedan sin cifrar).
 pub(crate) fn empty_downloads_dir(dir: &Path) -> Result<u64> {
     let mut remaining = 0u64;
     if !dir.exists() {
@@ -1643,8 +1645,23 @@ pub(crate) fn empty_downloads_dir(dir: &Path) -> Result<u64> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path.is_file() && fs::remove_file(&path).is_err() {
-            remaining += 1;
+        let file_type = entry.file_type()?;
+        // Nunca seguir enlaces: borrar solo el vínculo, nunca el destino.
+        if file_type.is_symlink() {
+            if fs::remove_file(&path).is_err() {
+                remaining += 1;
+            }
+            continue;
+        }
+        if path.is_file() {
+            if fs::remove_file(&path).is_err() {
+                remaining += 1;
+            }
+        } else if path.is_dir() {
+            // Vaciar también subcarpetas (y su contenido).
+            if fs::remove_dir_all(&path).is_err() {
+                remaining += 1;
+            }
         }
     }
     Ok(remaining)
@@ -3138,6 +3155,83 @@ mod tests {
         let restantes = empty_downloads_dir(tmp.path()).unwrap();
         assert_eq!(restantes, 0);
         assert_eq!(list_downloads(tmp.path()).unwrap().len(), 0);
+    }
+
+    /// Punto 10 (descargas): vaciar borra archivos Y subcarpetas (no solo
+    /// archivos sueltos).
+    #[test]
+    fn test_descargas_vaciar_borra_archivos_y_subcarpetas() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("a.txt"), b"hola").unwrap();
+        fs::create_dir_all(tmp.path().join("sub").join("profunda")).unwrap();
+        fs::write(tmp.path().join("sub").join("b.txt"), b"mundo").unwrap();
+        fs::write(tmp.path().join("sub").join("profunda").join("c.txt"), b"x").unwrap();
+
+        let restantes = empty_downloads_dir(tmp.path()).unwrap();
+        assert_eq!(restantes, 0, "no debe quedar nada sin cifrar");
+        assert_eq!(list_downloads(tmp.path()).unwrap().len(), 0);
+        // La carpeta base se vacía pero no se borra ella misma.
+        assert!(tmp.path().exists());
+        assert!(!tmp.path().join("sub").exists(), "la subcarpeta debe haberse vaciado");
+    }
+
+    /// Crea un enlace simbólico si el entorno lo permite (en Windows puede
+    /// requerir privilegios de desarrollador/admin). Devuelve false si no se
+    /// pudo crear; el llamante omite la prueba en ese caso.
+    fn crear_symlink_si_se_puede(destino: &Path, origen: &Path) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            std::os::windows::fs::symlink_file(origen, destino).is_ok()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            std::os::unix::fs::symlink(origen, destino).is_ok()
+        }
+    }
+
+    /// Punto 10 (descargas): remove_download no debe seguir un enlace simbólico
+    /// que apunte fuera de la carpeta de descargas (traversal por enlace).
+    #[test]
+    fn test_descargas_remove_download_bloquea_symlink_externo() {
+        let tmp = TempDir::new().unwrap();
+        let externo = tmp.path().join("externo.txt");
+        fs::write(&externo, b"dato externo sensible").unwrap();
+        let enlace = tmp.path().join("enlace.txt");
+
+        if !crear_symlink_si_se_puede(&enlace, &externo) {
+            return; // entorno sin privilegios para crear enlaces: no hay nada que probar
+        }
+
+        // remove_download debe bloquear el enlace (su destino está fuera de base).
+        assert!(
+            remove_download(tmp.path(), "enlace.txt").is_err(),
+            "remove_download no debe seguir un enlace que apunte fuera de la carpeta"
+        );
+        // El destino externo no debe haberse tocado ni borrado.
+        assert_eq!(fs::read(&externo).unwrap(), b"dato externo sensible");
+        // El propio enlace debe seguir existiendo (no se eliminó como si fuera el destino).
+        assert!(enlace.exists(), "el vínculo no debe borrarse como si fuera el archivo destino");
+    }
+
+    /// Punto 10 (descargas): extraer (get) deja los archivos descifrados en la
+    /// carpeta de destino (análogo a Descargas_Boveda).
+    #[test]
+    #[serial]
+    fn test_descargas_extraer_deja_en_carpeta_descargas() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+        let f1 = create_test_file(tmp.path(), "f.txt", b"contenido descarga");
+        cmd_add(&vault_dir, &[f1], false, &config, false).unwrap();
+
+        let descargas = tmp.path().join("Descargas_Boveda");
+        cmd_get(&vault_dir, "f.txt", &descargas, false, &config, false).unwrap();
+
+        assert!(descargas.join("f.txt").exists(), "el archivo debe estar en la carpeta de descargas");
+        assert_eq!(
+            fs::read(descargas.join("f.txt")).unwrap(),
+            b"contenido descarga",
+            "contenido descifrado correcto"
+        );
     }
 
     /// Camino real del botón "Eliminar seleccionado(s)": rm_with_key + verify +
