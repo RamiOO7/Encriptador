@@ -23,8 +23,8 @@ jobs:
       - name: Formato (cargo fmt --check)
         run: cargo fmt --check
 
-      - name: Lint (cargo clippy --all-targets -D warnings)
-        run: cargo clippy --all-targets -D warnings
+      - name: Lint (cargo clippy --all-targets -- -D warnings)
+        run: cargo clippy --all-targets -- -D warnings
 
       - name: Tests (cargo test)
         run: cargo test
