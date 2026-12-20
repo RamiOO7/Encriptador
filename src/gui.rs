@@ -2095,7 +2095,7 @@ impl BovedaApp {
                                 .color(COLOR_TEXTO)
                                 .small(),
                         );
-                        egui::ComboBox::from_label("")
+                        egui::ComboBox::new("politica_vaciar_descargas", "")
                             .selected_text(texto_politica_vaciar(politica))
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(
@@ -2125,7 +2125,7 @@ impl BovedaApp {
                             .color(COLOR_TEXTO)
                             .small(),
                         );
-                        egui::ComboBox::from_label("")
+                        egui::ComboBox::new("politica_vaciar_descargas_autolock", "")
                             .selected_text(texto_politica_vaciar(politica_auto))
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(
