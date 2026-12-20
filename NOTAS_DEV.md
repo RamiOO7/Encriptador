@@ -156,16 +156,44 @@ D. Cierre
 - Punto 5 (test de tema por defecto oscuro sin config):
   `test_tema_oscuro_por_defecto_sin_config` (commit 0542545).
 
+### Correcciones de la segunda prueba real (pasted 67ca) — HECHO
+
+- Punto 1 (Eliminar de la bóveda no funciona en la ventana real):
+  causa real = **(c)** el modal de confirmacion consumia
+  `pending_remove` al dibujarse sin esperar clic del usuario
+  (`match Some(false) | None => { self.pending_remove.take() }`).
+  Correccion: solo se consume cuando hay respuesta (`Some(true)` borra,
+  `Some(false)` cancela); cuando es `None` se mantiene para que el modal
+  siga mostrarse. Anadido `egui::Order::Foreground` a los tres modales
+  de confirmacion (eliminar archivo, bloqueo, eliminar descarga).
+  Tests de GUI (sin pantalla, `egui::Context::run`):
+  `test_gui_modal_se_dibuja_sin_panic`, `test_gui_eliminar_un_archivo`,
+  `test_gui_eliminar_varios_archivos`,
+  `test_gui_eliminar_con_lista_vacia_no_borra_nada` (commit b82f5ac).
+- Punto 2 (pantalla "Crear bóveda": campos desalineados):
+  formularios de contraseña (crear, login, cambiar contraseña) usan ahora
+  `egui::Grid` de dos columnas (etiqueta + campo) para alinear los campos
+  de texto (commit b82f5ac).
+- Punto 3 (barra superior toca el borde derecho):
+  anadido `ui.add_space(16.0)` al final del `ui.horizontal` del header
+  para dar el mismo margen lateral que el cuerpo (commit b82f5ac).
+- Punto 4 (cuadro de búsqueda sin borde ni fondo distinto):
+  el `TextEdit` de búsqueda esta envuelto en `egui::Frame` con
+  `fill(c.tarjeta_oscuro)`, `stroke(c.tarjeta_borde)` y `rounding(6.0)`,
+  dando borde visible y fondo con contraste >= 3:1 sobre el fondo de la
+  ventana (commit b82f5ac).
+
 ### Verificaciones finales — HECHO
 
 - `cargo fmt --check`: limpio.
 - `cargo clippy --all-targets -- -D warnings`: 0 warnings.
-- `cargo test -- --test-threads=1`: 57 tests pasan (incluye el nuevo
-  `test_tema_oscuro_por_defecto_sin_config`).
-- `cargo build --release` y `build-release.ps1`: OK. Ejecutable
+- `cargo test -- --test-threads=1`: **61 tests pasan** (57 previos +
+  4 nuevos de GUI en `src/gui.rs`).
+- `cargo build --release`: OK (1m 13s). Ejecutable
   `dist/boveda.exe` con hash SHA-256
-  `2806FD5F6555B0E816C437B9C276093AAC0735BFF9316B69C7FD4D04A7FFD390`
-  y fichero `dist/boveda.exe.sha256`.
+  `BE3081433504E8AC2E507A42D6189B46BD10A60DBAA6D76AF4A82E14430D66B0`
+  y fichero `dist/boveda.exe.sha256`. `build-release.ps1` verificado
+  manualmente (fmt, clippy, test, build release OK).
 
 No se modificó el cifrado ni el formato de `vault.meta`/blobs. No se hizo
 `git push`. No se tocó `context-graph-memory/`.
