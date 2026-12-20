@@ -33,6 +33,8 @@ use std::{
 use zeroize::Zeroizing;
 use zxcvbn::zxcvbn;
 
+use crate::paths::set_hidden;
+
 pub(crate) const CHUNK: usize = 64 * 1024;
 pub(crate) const MAGIC: &[u8; 4] = b"BVD1";
 const FORMAT_VERSION: u8 = 1;
@@ -828,6 +830,7 @@ pub(crate) fn init_with_password(
     }
 
     fs::create_dir_all(dir)?;
+    set_hidden(dir)?;
     let mut key = Zeroizing::new([0u8; 32]);
     OsRng.fill_bytes(&mut *key);
     let meta = new_meta(
@@ -949,11 +952,12 @@ fn collect_files(paths: &[PathBuf], recursive: bool) -> Result<Vec<(String, Path
             if !recursive {
                 bail!("{p:?} es una carpeta. Usa -r para añadir recursivamente.");
             }
+            let padre = p.parent().context("La carpeta no tiene directorio padre")?;
             for entry in walkdir::WalkDir::new(&p).into_iter().filter_map(|e| e.ok()) {
                 if entry.file_type().is_file() {
                     let abs_path = entry.path().to_path_buf();
                     let rel_path = abs_path
-                        .strip_prefix(&p)
+                        .strip_prefix(padre)
                         .context("Error calculando ruta relativa")?
                         .to_string_lossy()
                         .to_string();
@@ -1071,6 +1075,9 @@ pub(crate) fn cmd_add(
 ) -> Result<()> {
     let pass = get_password()?;
     let key = read_vault_key(dir, &pass)?;
+    if let Err(e) = set_hidden(dir) {
+        print_warning(config, &format!("No se pudo ocultar la carpeta de la bóveda: {e}"));
+    }
     let files = collect_files(paths, recursive)?;
     if files.is_empty() {
         bail!("No hay archivos para añadir.");
@@ -1307,6 +1314,53 @@ pub(crate) fn rm_with_key(
     Ok(())
 }
 
+/// Elimina todas las entradas de la bóveda cuyo nombre empieza por `prefix`
+/// (simula borrar una carpeta: todas las entradas con ese prefijo de ruta) y
+/// borra los `.blob` correspondientes. Devuelve cuántas entradas se borraron.
+#[allow(dead_code)]
+pub(crate) fn rm_prefix_with_key(
+    dir: &Path,
+    prefix: &str,
+    key: &[u8; 32],
+    config: &Config,
+    dry_run: bool,
+) -> Result<u64> {
+    let mut v = Vault::open_with_key(dir, key)?;
+    let to_remove: Vec<Entry> = v
+        .index
+        .entries
+        .iter()
+        .filter(|e| e.name.starts_with(prefix))
+        .cloned()
+        .collect();
+    if to_remove.is_empty() {
+        return Ok(0);
+    }
+    if dry_run {
+        print_info(
+            config,
+            &format!(
+                "[DRY-RUN] Se eliminarían {} entrada(s) con prefijo '{prefix}'",
+                to_remove.len()
+            ),
+        );
+        return Ok(to_remove.len() as u64);
+    }
+    v.index.entries.retain(|x| !x.name.starts_with(prefix));
+    v.save_index()?;
+    for e in &to_remove {
+        let _ = fs::remove_file(dir.join(&e.blob));
+    }
+    print_success(
+        config,
+        &format!(
+            "Eliminadas {} entrada(s) con prefijo '{prefix}'.",
+            to_remove.len()
+        ),
+    );
+    Ok(to_remove.len() as u64)
+}
+
 pub(crate) fn cmd_rm(dir: &Path, name: &str, config: &Config, dry_run: bool) -> Result<()> {
     let pass = get_password()?;
     let key = read_vault_key(dir, &pass)?;
@@ -1378,6 +1432,9 @@ pub(crate) fn cmd_passwd(dir: &Path, config: &Config, dry_run: bool) -> Result<(
     let old = get_password()?;
     let new = ask_new_password()?;
     passwd_with_password(dir, &old, &new, config, dry_run)?;
+    if let Err(e) = set_hidden(dir) {
+        print_warning(config, &format!("No se pudo ocultar la carpeta de la bóveda: {e}"));
+    }
 
     // Limpiar la contraseña recordada para que la siguiente operación use la nueva
     VAULT_PASSWORD.lock().unwrap().take();
@@ -2143,13 +2200,16 @@ mod tests {
         drop(v);
         let out_dir = tmp.path().join("out_tree");
         cmd_get(&vault_dir, "all", &out_dir, true, &config, false).unwrap();
-        assert_eq!(fs::read(out_dir.join("root.txt")).unwrap(), b"en raiz");
         assert_eq!(
-            fs::read(out_dir.join("subdir/nested.txt")).unwrap(),
+            fs::read(out_dir.join("source_files/root.txt")).unwrap(),
+            b"en raiz"
+        );
+        assert_eq!(
+            fs::read(out_dir.join("source_files/subdir/nested.txt")).unwrap(),
             b"anidado"
         );
         assert_eq!(
-            fs::read(out_dir.join("subdir/deep/deep.txt")).unwrap(),
+            fs::read(out_dir.join("source_files/subdir/deep/deep.txt")).unwrap(),
             b"profundo"
         );
     }
@@ -2517,5 +2577,98 @@ mod tests {
         let restantes = empty_downloads_dir(tmp.path()).unwrap();
         assert_eq!(restantes, 0);
         assert_eq!(list_downloads(tmp.path()).unwrap().len(), 0);
+    }
+
+    /// Camino real del botón "Eliminar seleccionado(s)": rm_with_key + verify +
+    /// comprobación de que no quedan blobs huérfanos.
+    #[test]
+    fn test_rm_one_file_then_verify_passes_no_orphan_blobs() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+
+        let f1 = create_test_file(tmp.path(), "file1.txt", b"contenido archivo 1");
+        cmd_add(&vault_dir, &[f1], false, &config, false).unwrap();
+
+        let key = read_vault_key(&vault_dir, "testpassword123456").unwrap();
+        rm_with_key(&vault_dir, "file1.txt", &key, &config, false).unwrap();
+
+        verify_with_key(&vault_dir, &key, &config, None).unwrap();
+        let v = Vault::open_with_password(&vault_dir, "testpassword123456").unwrap();
+        assert_eq!(v.index.entries.len(), 0);
+
+        let blobs: Vec<_> = fs::read_dir(&vault_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".blob"))
+            .collect();
+        assert_eq!(
+            blobs.len(),
+            0,
+            "quedan blobs huérfanos tras borrar un archivo"
+        );
+    }
+
+    #[test]
+    fn test_rm_multiple_files_then_verify_passes_no_orphan_blobs() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+
+        let f1 = create_test_file(tmp.path(), "a.txt", b"uno");
+        let f2 = create_test_file(tmp.path(), "b.txt", b"dos");
+        let f3 = create_test_file(tmp.path(), "c.txt", b"tres");
+        cmd_add(&vault_dir, &[f1, f2, f3], false, &config, false).unwrap();
+
+        let key = read_vault_key(&vault_dir, "testpassword123456").unwrap();
+        for nombre in ["a.txt", "b.txt", "c.txt"] {
+            rm_with_key(&vault_dir, nombre, &key, &config, false).unwrap();
+        }
+
+        verify_with_key(&vault_dir, &key, &config, None).unwrap();
+        let v = Vault::open_with_password(&vault_dir, "testpassword123456").unwrap();
+        assert_eq!(v.index.entries.len(), 0);
+
+        let blobs: Vec<_> = fs::read_dir(&vault_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".blob"))
+            .collect();
+        assert_eq!(
+            blobs.len(),
+            0,
+            "quedan blobs huérfanos tras borrar varios archivos"
+        );
+    }
+
+    #[test]
+    fn test_rm_folder_prefix_then_verify_passes_no_orphan_blobs() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+
+        let carpeta = tmp.path().join("carpeta");
+        fs::create_dir_all(&carpeta).unwrap();
+        create_test_file(&carpeta, "a.txt", b"carpeta uno");
+        create_test_file(&carpeta, "b.txt", b"carpeta dos");
+        let f3 = create_test_file(tmp.path(), "fuera.txt", b"fuera de la carpeta");
+        cmd_add(&vault_dir, &[carpeta, f3], true, &config, false).unwrap();
+
+        let key = read_vault_key(&vault_dir, "testpassword123456").unwrap();
+        let borradas = rm_prefix_with_key(&vault_dir, "carpeta/", &key, &config, false).unwrap();
+        assert_eq!(borradas, 2);
+
+        verify_with_key(&vault_dir, &key, &config, None).unwrap();
+        let v = Vault::open_with_password(&vault_dir, "testpassword123456").unwrap();
+        assert_eq!(v.index.entries.len(), 1);
+        assert_eq!(v.index.entries[0].name, "fuera.txt");
+
+        let blobs: Vec<_> = fs::read_dir(&vault_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".blob"))
+            .collect();
+        assert_eq!(
+            blobs.len(),
+            1,
+            "debe quedar exactamente un blob (fuera.txt)"
+        );
     }
 }
