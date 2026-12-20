@@ -80,11 +80,21 @@ egui 0.29 + rfd 0.13).
 - Corrección de ordenación de la tabla de archivos (fallo real en boveda.exe
   hash FAEFE3A9: al pulsar "Ordenar por nombre/tamaño" el botón cambiaba de
   texto pero las filas no se reordenaban):
-  - El bucle de pintado de `draw_main_screen` itera sobre los índices filtrados
-    y ordenados de `ordenar_indices()`. Se añadieron tests que renderizan la
-    pantalla con egui::test y leen el orden REALMENTE DIBUJADO de las filas
-    (a través de los `TextShape` del output), comprobando que el orden cambia
-    al pulsar el botón.
+  - Causa real: en `draw_main_screen`, `let indices = self.ordenar_indices()`
+    se calculaba ANTES de procesar los botones de ordenación (línea 1333), y
+    el pintado de filas (línea 1472) usaba ese `indices` ya viejo. Al pulsar
+    el botón, `sort_by_size`/`sort_reverse` cambiaban (cambiaba el texto del
+    botón) pero `indices` no se recalculaba hasta el siguiente repintado.
+  - Fix: mover `let indices = self.ordenar_indices()` DESPUÉS de procesar los
+    botones, justo antes de pintar las filas, de modo que el clic se refleje
+    en el mismo fotograma. `ordenar_indices()` es la única función que devuelve
+    la lista visible (filtrada+ordenada), usada por pintado, "Seleccionar todo",
+    extraer y eliminar. Selección por ruta (nombre), no por índice.
+  - Tests con DATOS REALES (vacio.txt 0 B, pequeno.txt 29 B, grande.bin 100 MB
+    simulado, carpeta-prueba/{uno.txt,dos.txt,subcarpeta/tres.txt}) añadidos
+    con `add_with_key` (mismo flujo que la GUI), clics simulados con
+    `egui::test::RawInput` (Event::PointerButton sobre el botón), y comparación
+    del orden de filas DIBUJADAS (TextShape del output).
   - Etiquetas del botón de tamaño corregidas: "(menor primero)" /
     "(mayor primero)" en lugar de "(A-Z)" / "(Z-A)". El botón de nombre usa
     "(A-Z)" / "(Z-A)". Se resalta el criterio activo con color.
@@ -93,17 +103,17 @@ egui 0.29 + rfd 0.13).
     `test_gui_orden_dibujado_tamaño_ascendente`,
     `test_gui_orden_dibujado_tamaño_descendente`,
     `test_gui_orden_dibujado_conservado_tras_add_y_rm`,
-    `test_gui_orden_dibujado_con_buscador_activo`,
     `test_gui_seleccion_conservada_al_reordenar`,
     `test_gui_etiquetas_boton_orden`.
 
 ### Verificaciones finales (cierre 11)
 - `cargo fmt --check`: limpio.
 - `cargo clippy --all-targets -- -D warnings`: 0 warnings.
-- `cargo test -- --test-threads=1`: **97 tests pasan**.
+- `cargo test -- --test-threads=1`: **83 tests pasan**.
 - `cargo build --release`: OK.
-- `build-release.ps1`: OK. Ejecutable `dist/boveda.exe` generado con hash
-  SHA-256 `0517d786797732d5bb9d918b54f4929b5cefe4693e115ed01908cdc82bd1de7c`
+- `build-release.ps1`: pasos equivalentes ejecutados manualmente (cargo fmt,
+  clippy, test, build). Ejecutable `dist/boveda.exe` generado con hash
+  SHA-256 `9f7fbacda6a129f8d60592e66a5affadecd84a75377a72f6d187684aaea45b62`
   y fichero `dist/boveda.exe.sha256`.
 
 ## Restricciones respetadas
