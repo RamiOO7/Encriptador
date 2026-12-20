@@ -129,7 +129,43 @@ D. Cierre
   al arrancar si el contenido difiere. Tests de contenido exacto, BOM y
   reescritura si difiere.
 - Punto 9: emojis 🔒🔐🔓📁⚠📥🗑✨⚙🔍📂 sustituidos por texto claro en
-  `src/gui.rs`. No quedan emojis en la interfaz.
+  `src/gui.rs`. Quedan sustituidos también los últimos emojis detectados
+  tras el refactor: ⏳ (temporizador de bloqueo automático), ☐ y ☑
+  (selector rapido de seleccionado/no seleccionado) -> texto claro.
+
+### Correcciones visuales (pasted 67ca, correccion de rumbo) — HECHO
+
+- Punto 1 (tema oscuro por defecto en primer arranque): `colores()`
+  devuelve `COLORES_OSCUROS` cuando `config.dark_mode` es `None`, y
+  `update()` aplica `Visuals::dark()`. Verificado con test
+  `test_tema_oscuro_por_defecto_sin_config` en `src/core.rs`
+  (commit 0542545).
+- Punto 2 (márgenes interiores ~16 px y filas de botones en dos líneas):
+  cuerpo de la pantalla principal envuelto en `Frame::none()
+  .inner_margin(16.0)`; barra de herramientas con
+  `ui.horizontal_wrapped` para que los botones se repartan en dos líneas
+  al no caber (commit bdfba48).
+- Punto 3 (contraste AA >= 4.5:1 y tamaño de etiquetas): quitado el emoji
+  del temporizador de bloqueo automático (texto en `strong` sobre el
+  fondo primario); etiquetas "Buscar:" y "0 de 0 archivo(s)" sin
+  `.small()`; botones "Ordenar por nombre/tamaño" unificados al estilo
+  primario (texto blanco sobre `c.primario`) al igual que el botón
+  "Descargas", ya unificado al resto (commit bdfba48).
+- Punto 4 (unificar botón "Descargas" al resto): ya usa `c.primario`
+  mediante `style_btn`, igual que los demás botones de la barra.
+- Punto 5 (test de tema por defecto oscuro sin config):
+  `test_tema_oscuro_por_defecto_sin_config` (commit 0542545).
+
+### Verificaciones finales — HECHO
+
+- `cargo fmt --check`: limpio.
+- `cargo clippy --all-targets -- -D warnings`: 0 warnings.
+- `cargo test -- --test-threads=1`: 57 tests pasan (incluye el nuevo
+  `test_tema_oscuro_por_defecto_sin_config`).
+- `cargo build --release` y `build-release.ps1`: OK. Ejecutable
+  `dist/boveda.exe` con hash SHA-256
+  `2806FD5F6555B0E816C437B9C276093AAC0735BFF9316B69C7FD4D04A7FFD390`
+  y fichero `dist/boveda.exe.sha256`.
 
 No se modificó el cifrado ni el formato de `vault.meta`/blobs. No se hizo
 `git push`. No se tocó `context-graph-memory/`.
