@@ -47,8 +47,9 @@ maestra única. Construida con Rust, eframe 0.29 + egui 0.29 + rfd 0.13.
 La aplicación es portable: el ejecutable, la configuración (`config.toml`),
 la carpeta de datos (`boveda_datos`), la carpeta de descargas
 (`Descargas_Boveda`) y el archivo `ARCHIVOS_BLOQUEADOS.txt` viven junto al
-`.exe`, sin usar `%APPDATA%`. Puedes copiar toda la carpeta a un pendrive y
-ejecutarla desde allí.
+`.exe`, sin usar `%APPDATA%`. En Windows, `boveda_datos` se marca como oculta.
+`Descargas_Boveda` se crea automáticamente al crear o desbloquear la bóveda.
+Puedes copiar toda la carpeta a un pendrive y ejecutarla desde allí.
 
 Consideraciones al usar un pendrive o SSD:
 
