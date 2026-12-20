@@ -547,9 +547,10 @@ impl BovedaApp {
                         ui.label(egui::RichText::new(hint).color(c.texto_suave).small());
                         ui.add_space(20.0);
 
-                        // Campo contraseña (edita el buffer Zeroizing directamente;
-                        // no se clona en cada fotograma, solo al enviar).
-                        ui.horizontal(|ui| {
+                        // Campos de contraseña alineados con egui::Grid (dos columnas:
+                        // etiqueta + campo). No se clona el buffer en cada fotograma,
+                        // solo al enviar.
+                        egui::Grid::new("password_form_grid").show(ui, |ui| {
                             ui.label(
                                 egui::RichText::new("Contraseña:")
                                     .strong()
@@ -567,11 +568,9 @@ impl BovedaApp {
                                     .text_color(c.texto)
                             };
                             ui.add(text_edit);
-                        });
-                        ui.add_space(12.0);
+                            ui.end_row();
 
-                        if confirm {
-                            ui.horizontal(|ui| {
+                            if confirm {
                                 ui.label(
                                     egui::RichText::new("Confirmar:")
                                         .strong()
@@ -589,9 +588,10 @@ impl BovedaApp {
                                         .text_color(c.texto)
                                 };
                                 ui.add(text_edit);
-                            });
-                            ui.add_space(12.0);
-                        }
+                                ui.end_row();
+                            }
+                        });
+                        ui.add_space(12.0);
 
                         ui.add_space(4.0);
 
@@ -842,6 +842,7 @@ impl BovedaApp {
         egui::Window::new("Confirmar bloqueo")
             .title_bar(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .order(egui::Order::Foreground)
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
@@ -912,15 +913,18 @@ impl BovedaApp {
                 self.vaciar_descargas_ahora();
                 self.ejecutar_bloqueo(ctx, &motivo);
             }
-            Some(false) | None => {
+            Some(false) => {
                 self.bloqueo_pendiente.take();
                 self.descargas_para_confirmar.clear();
-                if let Some(false) = resultado {
-                    self.set_status(
-                        "Bloqueo cancelado: hay archivos sin cifrar en Descargas_Boveda.",
-                        false,
-                    );
-                }
+                self.set_status(
+                    "Bloqueo cancelado: hay archivos sin cifrar en Descargas_Boveda.",
+                    false,
+                );
+            }
+            None => {
+                // El usuario aún no ha respondido: mantener bloqueo_pendiente
+                // y descargas_para_confirmar para que el modal se siga
+                // mostrando en el siguiente frame.
             }
         }
     }
@@ -935,6 +939,7 @@ impl BovedaApp {
         egui::Window::new("Confirmar eliminación")
             .title_bar(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .order(egui::Order::Foreground)
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
@@ -1000,8 +1005,12 @@ impl BovedaApp {
                 let nombres = self.pending_remove.take().unwrap_or_default();
                 self.do_remove_multiple(nombres);
             }
-            Some(false) | None => {
+            Some(false) => {
                 self.pending_remove.take();
+            }
+            None => {
+                // El usuario aún no ha respondido: mantener pending_remove
+                // para que el modal se siga mostrando en el siguiente frame.
             }
         }
     }
@@ -1016,6 +1025,7 @@ impl BovedaApp {
         egui::Window::new("Confirmar eliminación")
             .title_bar(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .order(egui::Order::Foreground)
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
@@ -1068,8 +1078,13 @@ impl BovedaApp {
                     self.do_remove_download();
                 }
             }
-            Some(false) | None => {
+            Some(false) => {
                 self.pending_remove_download.take();
+            }
+            None => {
+                // El usuario aún no ha respondido: mantener
+                // pending_remove_download para que el modal se siga
+                // mostrando en el siguiente frame.
             }
         }
     }
@@ -1165,6 +1180,7 @@ impl BovedaApp {
                             ui.colored_label(c.exito, &self.status_message);
                         }
                     });
+                    ui.add_space(16.0); // margen derecho igual que el cuerpo
                 });
             });
 
@@ -1270,7 +1286,14 @@ impl BovedaApp {
                 // Filtro y ordenación.
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Buscar:").color(c.texto_suave));
-                    ui.text_edit_singleline(&mut self.search_files);
+                    egui::Frame::none()
+                        .fill(c.tarjeta_oscuro)
+                        .stroke(egui::Stroke::new(1.0_f32, c.tarjeta_borde))
+                        .rounding(6.0)
+                        .inner_margin(6.0)
+                        .show(ui, |ui| {
+                            ui.text_edit_singleline(&mut self.search_files);
+                        });
                     ui.add_space(16.0);
                     if style_btn(ui, "Ordenar por nombre", c.primario) {
                         self.sort_by_size = false;
@@ -2554,5 +2577,164 @@ fn texto_auto_lock_min(minutos: Option<u64>) -> String {
         Some(10) => "10 minutos".to_string(),
         Some(30) => "30 minutos".to_string(),
         Some(m) => format!("{m} minutos"),
+    }
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Tests de GUI: reproducen el flujo de eliminación sin pantalla
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+#[cfg(test)]
+mod gui_tests {
+    use super::*;
+    use std::time::Duration;
+    use tempfile::TempDir;
+
+    /// Crea una bóveda temporal con dos archivos y devuelve la App en estado
+    /// Main (bóveda desbloqueada), lista para simular interacciones de GUI.
+    #[allow(clippy::field_reassign_with_default)]
+    fn setup_test_vault_and_app() -> (TempDir, PathBuf, BovedaApp) {
+        let tmp = TempDir::new().unwrap();
+        let vault_dir = tmp.path().join("boveda_datos");
+
+        init_with_password(&vault_dir, "testpassword123456", &Config::default(), false).unwrap();
+
+        let f1 = tmp.path().join("file1.txt");
+        std::fs::write(&f1, b"contenido archivo 1").unwrap();
+        let f2 = tmp.path().join("file2.txt");
+        std::fs::write(&f2, b"contenido archivo 2").unwrap();
+
+        let key = read_vault_key(&vault_dir, "testpassword123456").unwrap();
+        add_with_key(
+            &vault_dir,
+            &[f1, f2],
+            false,
+            &key,
+            &Config::default(),
+            false,
+            None,
+        )
+        .unwrap();
+
+        let vault = Vault::open_with_key(&vault_dir, &key).unwrap();
+        let entries = vault.index.entries.clone();
+
+        let mut app = BovedaApp::default();
+        app.screen = Screen::Main;
+        app.vault_path = vault_dir.clone();
+        app.vault_key = Some(key);
+        app.files = entries;
+
+        (tmp, vault_dir, app)
+    }
+
+    /// Procesa los mensajes asíncronos del worker durante un breve periodo.
+    fn drain_worker(app: &mut BovedaApp) {
+        let ctx = egui::Context::default();
+        for _ in 0..30 {
+            app.poll_worker(&ctx);
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+
+    #[test]
+    fn test_gui_modal_se_dibuja_sin_panic() {
+        let (_tmp, _vault_dir, mut app) = setup_test_vault_and_app();
+
+        // Simular clic en "Eliminar seleccionado(s)": se establece pending_remove
+        app.selected_files = vec!["file1.txt".to_string()];
+        app.pending_remove = Some(app.selected_files.clone());
+        app.selected_files.clear();
+
+        assert!(app.pending_remove.is_some());
+        assert!(app.selected_files.is_empty());
+
+        // Dibujar el modal de confirmación con egui::Context::run (sin clic,
+        // solo verificamos que se renderiza sin panic y que pending_remove no se
+        // autoconsume).
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.draw_confirmar_eliminacion_modal(ctx);
+        });
+
+        // Sin clic en "Sí, eliminar", pending_remove sigue ahí.
+        assert!(
+            app.pending_remove.is_some(),
+            "el modal no debería autoconsumirse sin clic"
+        );
+    }
+
+    #[test]
+    fn test_gui_eliminar_un_archivo() {
+        let (_tmp, vault_dir, mut app) = setup_test_vault_and_app();
+
+        assert_eq!(app.files.len(), 2);
+        assert!(app.files.iter().any(|e| e.name == "file1.txt"));
+
+        // Simular selección y clic en "Eliminar seleccionado(s)"
+        app.selected_files = vec!["file1.txt".to_string()];
+        app.pending_remove = Some(app.selected_files.clone());
+        app.selected_files.clear();
+
+        // Simular clic en "Sí, eliminar" del modal (función que usa el botón)
+        let nombres = app.pending_remove.take().unwrap();
+        app.do_remove_multiple(nombres);
+
+        drain_worker(&mut app);
+
+        // Verificar que el archivo desapareció de la lista y de la bóveda
+        assert!(
+            !app.files.iter().any(|e| e.name == "file1.txt"),
+            "file1.txt debería haberse eliminado de la lista"
+        );
+        assert_eq!(app.files.len(), 1);
+        assert_eq!(app.files[0].name, "file2.txt");
+
+        let key = read_vault_key(&vault_dir, "testpassword123456").unwrap();
+        let vault = Vault::open_with_key(&vault_dir, &key).unwrap();
+        assert_eq!(vault.index.entries.len(), 1);
+        assert!(!vault.index.entries.iter().any(|e| e.name == "file1.txt"));
+    }
+
+    #[test]
+    fn test_gui_eliminar_varios_archivos() {
+        let (_tmp, vault_dir, mut app) = setup_test_vault_and_app();
+
+        app.selected_files = vec!["file1.txt".to_string(), "file2.txt".to_string()];
+        app.pending_remove = Some(app.selected_files.clone());
+        app.selected_files.clear();
+
+        let nombres = app.pending_remove.take().unwrap();
+        app.do_remove_multiple(nombres);
+
+        drain_worker(&mut app);
+
+        assert!(
+            app.files.is_empty(),
+            "todos los archivos deberían haberse eliminado"
+        );
+
+        let key = read_vault_key(&vault_dir, "testpassword123456").unwrap();
+        let vault = Vault::open_with_key(&vault_dir, &key).unwrap();
+        assert_eq!(vault.index.entries.len(), 0);
+    }
+
+    #[test]
+    fn test_gui_eliminar_con_lista_vacia_no_borra_nada() {
+        let (_tmp, _vault_dir, mut app) = setup_test_vault_and_app();
+
+        // Sin selección: pending_remove sería una lista vacía
+        app.selected_files = vec![];
+        app.pending_remove = Some(app.selected_files.clone());
+        app.selected_files.clear();
+
+        let nombres = app.pending_remove.take().unwrap();
+        assert!(nombres.is_empty());
+        app.do_remove_multiple(nombres);
+
+        drain_worker(&mut app);
+
+        // No debería haber cambiado nada
+        assert_eq!(app.files.len(), 2);
     }
 }
