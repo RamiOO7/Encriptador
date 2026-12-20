@@ -15,13 +15,7 @@ pub(crate) const BLOCKED_FILES_NAME: &str = "ARCHIVOS_BLOQUEADOS.txt";
 pub(crate) const DOWNLOADS_BOVEDA_NAME: &str = "Descargas_Boveda";
 
 /// Texto inicial del archivo `ARCHIVOS_BLOQUEADOS.txt`.
-pub(crate) const BLOCKED_FILES_DEFAULT_TEXT: &str = "\
-ARCHIVOS BLOQUEADOS DE LA BÓVEDA
-================================
-
-Este archivo lista los archivos de `Descargas_Boveda` que no se pudieron extraer
-o que permanecen bloqueados. Es un listado informativo junto al ejecutable.
-";
+pub(crate) const BLOCKED_FILES_DEFAULT_TEXT: &str = "Archivos bloqueados. Abre boveda.exe e inicia sesión con tu contraseña para ver o extraer tus archivos.";
 
 /// Directorio del ejecutable (base portable).
 /// Para pruebas usar `vault_dir_from` / `downloads_boveda_dir_from` con un directorio inyectado.
@@ -69,12 +63,27 @@ pub(crate) fn blocked_files_path_from(exe_dir: Option<&Path>) -> PathBuf {
 }
 
 /// Crea `ARCHIVOS_BLOQUEADOS.txt` junto al directorio del ejecutable si aún no existe.
+/// Si ya existe pero su contenido difiere del esperado, se reescribe.
 /// La versión con directorio inyectado permite probarla sin tocar el exe real.
+/// El archivo se escribe siempre en UTF-8 con BOM (marca de orden de bytes).
 pub(crate) fn ensure_blocked_files_file_from(exe_dir: Option<&Path>) -> Result<()> {
     let path = blocked_files_path_from(exe_dir);
-    if !path.exists() {
-        fs::write(&path, BLOCKED_FILES_DEFAULT_TEXT)?;
+    let contenido_esperado = BLOCKED_FILES_DEFAULT_TEXT;
+    let con_bom = format!("\u{feff}{contenido_esperado}");
+    let con_bom_bytes = con_bom.as_bytes();
+
+    if path.exists() {
+        if let Ok(bytes) = fs::read(&path) {
+            let existe_bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
+            let cuerpo = if existe_bom { &bytes[3..] } else { &bytes as &[u8] };
+            if let Ok(texto_existente) = std::str::from_utf8(cuerpo) {
+                if texto_existente == contenido_esperado {
+                    return Ok(()); // Ya tiene el contenido exacto.
+                }
+            }
+        }
     }
+    fs::write(&path, con_bom_bytes)?;
     Ok(())
 }
 
@@ -159,12 +168,39 @@ mod tests {
         assert!(!path.exists());
         ensure_blocked_files_file_from(Some(tmp.path())).unwrap();
         assert!(path.exists());
-        let content = fs::read_to_string(&path).unwrap();
-        assert!(content.contains("ARCHIVOS BLOQUEADOS DE LA BÓVEDA"));
-        // Si ya existe, no se sobrescribe.
+        // Debe escribirse en UTF-8 con BOM.
+        let bytes = fs::read(&path).unwrap();
+        assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]), "falta BOM UTF-8");
+        let cuerpo = &bytes[3..];
+        assert_eq!(
+            std::str::from_utf8(cuerpo).unwrap(),
+            BLOCKED_FILES_DEFAULT_TEXT,
+            "contenido exacto de ARCHIVOS_BLOQUEADOS.txt"
+        );
+        // Si ya existe con el mismo contenido, no se sobrescribe.
         let before = fs::metadata(&path).unwrap().modified().unwrap();
         ensure_blocked_files_file_from(Some(tmp.path())).unwrap();
         let after = fs::metadata(&path).unwrap().modified().unwrap();
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn test_ensure_blocked_files_file_reescribe_si_difiere() {
+        let tmp = TempDir::new().unwrap();
+        let path = blocked_files_path_from(Some(tmp.path()));
+        // Escribe un contenido distinto y sin BOM.
+        fs::write(&path, "contenido viejo sin bom").unwrap();
+        let antes = fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        ensure_blocked_files_file_from(Some(tmp.path())).unwrap();
+        let despues = fs::metadata(&path).unwrap().modified().unwrap();
+        assert!(despues > antes, "se debe reescribir si el contenido difiere");
+        let bytes = fs::read(&path).unwrap();
+        assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]), "debe tener BOM");
+        assert_eq!(
+            std::str::from_utf8(&bytes[3..]).unwrap(),
+            BLOCKED_FILES_DEFAULT_TEXT,
+            "contenido exacto tras reescritura"
+        );
     }
 }
