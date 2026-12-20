@@ -2058,7 +2058,7 @@ impl BovedaApp {
                         ui.add_space(20.0);
 
                         // Tema oscuro.
-                        let mut oscuro = self.config.dark_mode.unwrap_or(false);
+                        let mut oscuro = self.config.dark_mode.unwrap_or(true);
                         if ui.checkbox(&mut oscuro, "Tema oscuro").changed() {
                             self.config.dark_mode = Some(oscuro);
                         }
@@ -2359,7 +2359,7 @@ impl eframe::App for BovedaApp {
         self.poll_worker(ctx);
 
         // Tema oscuro / claro según configuración (pantalla de Ajustes).
-        if self.config.dark_mode.unwrap_or(false) {
+        if self.config.dark_mode.unwrap_or(true) {
             ctx.set_visuals(egui::Visuals::dark());
         } else {
             ctx.set_visuals(egui::Visuals::light());
