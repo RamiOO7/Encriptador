@@ -2065,25 +2065,31 @@ impl BovedaApp {
                         ui.add_space(12.0);
 
                         // Tiempo de auto-bloqueo por inactividad.
-                        let mut segundos =
-                            self.config.auto_lock_secs.unwrap_or(AUTO_LOCK_DEFAULT_SECS);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(
-                                    "Auto-bloqueo tras (segundos, 0 = desactivado):",
-                                )
+                        let segundos = self.config.auto_lock_secs.unwrap_or(AUTO_LOCK_DEFAULT_SECS);
+                        let mut minutos: Option<u64> = if segundos == 0 {
+                            None
+                        } else {
+                            Some(segundos / 60)
+                        };
+                        ui.label(
+                            egui::RichText::new("Auto-bloqueo tras inactividad:")
                                 .color(COLOR_TEXTO)
                                 .small(),
-                            );
-                            ui.add(
-                                egui::DragValue::new(&mut segundos)
-                                    .range(0..=3600)
-                                    .speed(1.0),
-                            );
-                        });
-                        if segundos != self.config.auto_lock_secs.unwrap_or(AUTO_LOCK_DEFAULT_SECS)
+                        );
+                        egui::ComboBox::new("auto_lock_minutos", "")
+                            .selected_text(texto_auto_lock_min(minutos))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut minutos, None, "Desactivado");
+                                ui.selectable_value(&mut minutos, Some(1), "1 minuto");
+                                ui.selectable_value(&mut minutos, Some(5), "5 minutos");
+                                ui.selectable_value(&mut minutos, Some(10), "10 minutos");
+                                ui.selectable_value(&mut minutos, Some(30), "30 minutos");
+                            });
+                        let nuevos_segundos = minutos.map_or(0, |m| m * 60);
+                        if nuevos_segundos
+                            != self.config.auto_lock_secs.unwrap_or(AUTO_LOCK_DEFAULT_SECS)
                         {
-                            self.config.auto_lock_secs = Some(segundos);
+                            self.config.auto_lock_secs = Some(nuevos_segundos);
                         }
                         ui.add_space(12.0);
 
@@ -2491,5 +2497,17 @@ fn texto_politica_vaciar(politica: VaciarDescargas) -> &'static str {
         VaciarDescargas::Siempre => "Siempre",
         VaciarDescargas::Nunca => "Nunca",
         VaciarDescargas::Preguntar => "Preguntar (al desbloquear)",
+    }
+}
+
+/// Texto legible para mostrar en el selector de minutos de auto-bloqueo.
+fn texto_auto_lock_min(minutos: Option<u64>) -> String {
+    match minutos {
+        None => "Desactivado".to_string(),
+        Some(1) => "1 minuto".to_string(),
+        Some(5) => "5 minutos".to_string(),
+        Some(10) => "10 minutos".to_string(),
+        Some(30) => "30 minutos".to_string(),
+        Some(m) => format!("{m} minutos"),
     }
 }
