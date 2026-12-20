@@ -2991,6 +2991,107 @@ mod tests {
         assert_eq!(antes, despues, "rm fallido no debe eliminar entradas");
     }
 
+    /// Punto 8 (portabilidad): init/add/get/rm/list operan sobre un directorio
+    /// base inyectado (temp dir que simula la carpeta junto al .exe), nunca sobre
+    /// %APPDATA%/%LOCALAPPDATA% del sistema. Incluye recorrido de árbol.
+    #[test]
+    #[serial]
+    fn test_portabilidad_base_inyectada_arbol_add_get_rm_list() {
+        let base = TempDir::new().unwrap();
+        let vault_dir = base.path().join("boveda_datos");
+        let config = Config {
+            interactive: Some(false),
+            show_progress: Some(false),
+            ..Default::default()
+        };
+        env::set_var("BOVEDA_PASSWORD", "testpassword123456");
+        env::remove_var("BOVEDA_NEW_PASSWORD");
+        VAULT_PASSWORD
+            .lock()
+            .unwrap()
+            .replace(Zeroizing::new("testpassword123456".to_string()));
+
+        // La bóveda y todos sus derivados viven bajo el base inyectado (temp dir
+        // que simula la carpeta junto al .exe), nunca bajo %APPDATA% del sistema.
+        assert!(vault_dir.starts_with(base.path()), "bóveda fuera del base inyectado");
+        if let Ok(d) = env::var("APPDATA") {
+            let sys = PathBuf::from(d);
+            assert!(
+                !vault_dir.starts_with(&sys),
+                "la bóveda no debe vivir bajo APPDATA={sys:?}"
+            );
+        }
+
+        cmd_init(&vault_dir, &config, false).unwrap();
+
+        // Árbol de origen bajo el mismo base inyectado.
+        let src = base.path().join("origen");
+        fs::create_dir_all(src.join("sub").join("profunda")).unwrap();
+        fs::write(src.join("a.txt"), b"contenido A").unwrap();
+        fs::write(src.join("sub").join("b.txt"), b"contenido B").unwrap();
+        fs::write(src.join("sub").join("profunda").join("c.txt"), b"contenido C").unwrap();
+
+        cmd_add(&vault_dir, &[src.clone()], true, &config, false).unwrap();
+
+        // Listado: 3 entradas con rutas relativas que preservan el árbol.
+        let nombres: Vec<_> = {
+            let entries = list_vault_entries(&vault_dir, "testpassword123456").unwrap();
+            let mut n: Vec<_> = entries.iter().map(|e| e.name.clone()).collect();
+            n.sort();
+            n
+        };
+        assert_eq!(
+            nombres,
+            vec![
+                "origen/a.txt".to_string(),
+                "origen/sub/b.txt".to_string(),
+                "origen/sub/profunda/c.txt".to_string(),
+            ]
+        );
+
+        // Extraer todo a una carpeta de salida bajo el base inyectado (análogo a
+        // Descargas_Boveda).
+        let out = base.path().join("Descargas_Boveda");
+        cmd_get(&vault_dir, "all", &out, true, &config, false).unwrap();
+        assert_eq!(fs::read(out.join("origen/a.txt")).unwrap(), b"contenido A");
+        assert_eq!(
+            fs::read(out.join("origen/sub/b.txt")).unwrap(),
+            b"contenido B"
+        );
+        assert_eq!(
+            fs::read(out.join("origen/sub/profunda/c.txt")).unwrap(),
+            b"contenido C"
+        );
+        assert!(out.starts_with(base.path()));
+
+        // Borrar una entrada del árbol.
+        cmd_rm(&vault_dir, "origen/sub/b.txt", &config, false).unwrap();
+        let despues: Vec<_> = {
+            let entries = list_vault_entries(&vault_dir, "testpassword123456").unwrap();
+            entries.iter().map(|e| e.name.clone()).collect()
+        };
+        assert_eq!(despues.len(), 2);
+        assert!(!despues.iter().any(|e| e == "origen/sub/b.txt"));
+
+        // El archivo borrado ya no está en la bóveda.
+        let err = cmd_get(
+            &vault_dir,
+            "origen/sub/b.txt",
+            &out,
+            false,
+            &config,
+            false,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("no está en la bóveda"));
+
+        // Ninguna ruta tocada queda fuera del base inyectado (garantía de
+        // portabilidad: nada se escribe en %APPDATA% ni fuera del base).
+        for p in [&vault_dir, &out] {
+            assert!(p.starts_with(base.path()), "{p:?} fuera del base inyectado");
+        }
+    }
+
     #[test]
     fn test_politica_vaciar_descargas_por_defecto_es_preguntar() {
         assert_eq!(
