@@ -2088,6 +2088,112 @@ mod tests {
         assert!(cmd_verify(&vault_dir, &config).is_err());
     }
 
+    /// Integridad: alterar un byte del blob hace que `get` falle.
+    #[test]
+    #[serial]
+    fn test_integrity_alterar_blob_get_falla() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+        let f1 = create_test_file(tmp.path(), "f.txt", b"contenido a proteger");
+        cmd_add(&vault_dir, &[f1], false, &config, false).unwrap();
+
+        let blob = {
+            let v = Vault::open_with_password(&vault_dir, "testpassword123456").unwrap();
+            v.index.entries[0].blob.clone()
+        };
+        let p = vault_dir.join(&blob);
+        let mut data = fs::read(&p).unwrap();
+        let last = data.len() - 1;
+        data[last] ^= 0x01; // romper la etiqueta de autenticación AES-GCM
+        fs::write(&p, data).unwrap();
+
+        let out_dir = tmp.path().join("out");
+        assert!(
+            cmd_get(&vault_dir, "f.txt", &out_dir, false, &config, false).is_err(),
+            "get de blob alterado debe fallar"
+        );
+    }
+
+    /// Integridad: alterar un byte de index.enc hace que verify y get fallen.
+    #[test]
+    #[serial]
+    fn test_integrity_alterar_index_enc() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+        let f1 = create_test_file(tmp.path(), "f.txt", b"contenido a proteger");
+        cmd_add(&vault_dir, &[f1], false, &config, false).unwrap();
+
+        let path = vault_dir.join("index.enc");
+        let mut data = fs::read(&path).unwrap();
+        let mitad = data.len() / 2;
+        data[mitad] ^= 0x01;
+        fs::write(&path, data).unwrap();
+
+        assert!(
+            cmd_verify(&vault_dir, &config).is_err(),
+            "verify con index.enc alterado debe fallar"
+        );
+        let out_dir = tmp.path().join("out");
+        assert!(
+            cmd_get(&vault_dir, "f.txt", &out_dir, false, &config, false).is_err(),
+            "get con index.enc alterado debe fallar"
+        );
+    }
+
+    /// Integridad: alterar un byte de vault.meta hace que verify y get fallen.
+    #[test]
+    #[serial]
+    fn test_integrity_alterar_vault_meta() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+        let f1 = create_test_file(tmp.path(), "f.txt", b"contenido a proteger");
+        cmd_add(&vault_dir, &[f1], false, &config, false).unwrap();
+
+        let path = vault_dir.join("vault.meta");
+        let mut data = fs::read(&path).unwrap();
+        let mitad = data.len() / 2;
+        data[mitad] ^= 0x01;
+        fs::write(&path, data).unwrap();
+
+        assert!(
+            cmd_verify(&vault_dir, &config).is_err(),
+            "verify con vault.meta alterado debe fallar"
+        );
+        let out_dir = tmp.path().join("out");
+        assert!(
+            cmd_get(&vault_dir, "f.txt", &out_dir, false, &config, false).is_err(),
+            "get con vault.meta alterado debe fallar"
+        );
+    }
+
+    /// Integridad: truncar un blob hace que verify y get fallen.
+    #[test]
+    #[serial]
+    fn test_integrity_truncar_blob() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+        let f1 = create_test_file(tmp.path(), "f.txt", b"contenido a proteger");
+        cmd_add(&vault_dir, &[f1], false, &config, false).unwrap();
+
+        let blob = {
+            let v = Vault::open_with_password(&vault_dir, "testpassword123456").unwrap();
+            v.index.entries[0].blob.clone()
+        };
+        let p = vault_dir.join(&blob);
+        let data = fs::read(&p).unwrap();
+        fs::write(&p, &data[..data.len() / 2]).unwrap();
+
+        assert!(
+            cmd_verify(&vault_dir, &config).is_err(),
+            "verify con blob truncado debe fallar"
+        );
+        let out_dir = tmp.path().join("out");
+        assert!(
+            cmd_get(&vault_dir, "f.txt", &out_dir, false, &config, false).is_err(),
+            "get con blob truncado debe fallar"
+        );
+    }
+
     #[test]
     #[serial]
     fn test_init_twice_fails() {
