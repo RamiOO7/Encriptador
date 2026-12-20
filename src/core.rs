@@ -872,6 +872,11 @@ pub(crate) fn validate_safe_name(name: &str) -> Result<()> {
     if name.is_empty() {
         bail!("Nombre de archivo vacío");
     }
+    // NUL y otros caracteres de control no son válidos en nombres de archivo:
+    // NUL trunca rutas en APIs de C y Windows los rechaza.
+    if name.chars().any(|c| c.is_control()) {
+        bail!("Carácter de control no permitido en nombre de archivo: {name:?}");
+    }
     // ':' no es válido en nombres de archivo de Windows.
     if name.contains(':') {
         bail!("Carácter ':' no permitido en nombre de archivo: {name}");
@@ -1365,6 +1370,7 @@ pub(crate) fn rm_prefix_with_key(
 }
 
 pub(crate) fn cmd_rm(dir: &Path, name: &str, config: &Config, dry_run: bool) -> Result<()> {
+    validate_safe_name(name)?;
     let pass = get_password()?;
     let key = read_vault_key(dir, &pass)?;
     let e = {
@@ -2777,6 +2783,212 @@ mod tests {
         fs::write(tmp.path().join("a.txt"), b"hola").unwrap();
         remove_download(tmp.path(), "a.txt").unwrap();
         assert!(!tmp.path().join("a.txt").exists());
+    }
+
+    // ---------- Punto 7: path traversal y nombres peligrosos en add/get/rm ----------
+
+    /// validate_safe_name rechaza todos los nombres y rutas peligrosos del pasted,
+    /// sin tocar el disco (es una validación pura del string).
+    #[test]
+    fn test_validate_safe_name_todos_los_casos_peligrosos() {
+        // Válidos.
+        assert!(validate_safe_name("a.txt").is_ok());
+        assert!(validate_safe_name("dir/sub/a.txt").is_ok());
+
+        // Vacío.
+        assert!(validate_safe_name("").is_err());
+
+        // Path traversal (barra y barra invertida).
+        assert!(validate_safe_name("../x").is_err());
+        assert!(validate_safe_name("..\\x").is_err());
+        assert!(validate_safe_name("a/../../x").is_err());
+        assert!(validate_safe_name("a\\..\\..\\x").is_err());
+
+        // Rutas absolutas.
+        assert!(validate_safe_name("/etc/passwd").is_err());
+        if cfg!(target_os = "windows") {
+            assert!(validate_safe_name("C:\\x").is_err());
+            assert!(validate_safe_name("\\\\servidor\\x").is_err());
+        }
+
+        // Nombres reservados de Windows (con y sin extensión, mayúsculas/minúsculas).
+        assert!(validate_safe_name("CON").is_err());
+        assert!(validate_safe_name("NUL.txt").is_err());
+        assert!(validate_safe_name("COM1").is_err());
+        assert!(validate_safe_name("lpt9.log").is_err());
+        assert!(validate_safe_name("PRN").is_err());
+        assert!(validate_safe_name("AUX").is_err());
+
+        // Carácter ':' (incluido flujos alternativos de Windows).
+        assert!(validate_safe_name("a:b.txt").is_err());
+        assert!(validate_safe_name("a.txt:stream").is_err());
+
+        // Punto o espacio final.
+        assert!(validate_safe_name("a.").is_err());
+        assert!(validate_safe_name("a ").is_err());
+        assert!(validate_safe_name("file.").is_err());
+        assert!(validate_safe_name("file ").is_err());
+
+        // Componente '.' (no componentes vacíos: "//" es solo un separador para
+        // std::path y no produce un componente vacío).
+        assert!(validate_safe_name("./x").is_err());
+
+        // Carácter NUL y caracteres de control.
+        assert!(validate_safe_name("a\x00b.txt").is_err());
+        assert!(validate_safe_name("a\x1fb.txt").is_err());
+    }
+
+    /// cmd_add rechaza un path que no se puede resolver (canonicalize falla)
+    /// y no toca el disco de la bóveda.
+    #[test]
+    #[serial]
+    fn test_add_rechaza_path_inexistente_no_toca_disco() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+
+        let no_existe = tmp.path().join("no_existe.txt");
+
+        let antes = {
+            let v = Vault::open_with_password(&vault_dir, "testpassword123456").unwrap();
+            v.index.entries.len()
+        };
+        let antes_blobs = fs::read_dir(&vault_dir)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().path().extension().map_or(false, |ext| ext == "blob"))
+            .count();
+
+        let err = cmd_add(&vault_dir, &[no_existe], false, &config, false).unwrap_err();
+        assert!(
+            err.to_string().contains("resolver") || err.to_string().contains("No se pudo"),
+            "error debe mencionar fallo al resolver, obtuve: {}",
+            err
+        );
+
+        // La bóveda no debe haberse modificado.
+        let despues = {
+            let v = Vault::open_with_password(&vault_dir, "testpassword123456").unwrap();
+            v.index.entries.len()
+        };
+        let despues_blobs = fs::read_dir(&vault_dir)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().path().extension().map_or(false, |ext| ext == "blob"))
+            .count();
+        assert_eq!(antes, despues, "cmd_add fallido no debe añadir entradas al índice");
+        assert_eq!(antes_blobs, despues_blobs, "cmd_add fallido no debe crear blobs");
+    }
+
+    /// validate_safe_name (usada por cmd_add vía collect_files) rechaza nombres
+    /// peligrosos aunque el archivo exista en disco; Windows normaliza algunos
+    /// nombres (espacio final, reservados) tras canonicalize, por lo que la
+    /// defensa real está en validate_safe_name.
+    #[test]
+    fn test_add_nombres_peligrosos_rechazados_por_validate_safe_name() {
+        assert!(validate_safe_name("peligroso ").is_err());
+        assert!(validate_safe_name("peligroso.").is_err());
+        assert!(validate_safe_name("CON.txt").is_err());
+        assert!(validate_safe_name("a.txt:stream").is_err());
+    }
+
+    /// get_with_key rechaza una entrada del índice con path traversal y no escribe
+    /// fuera de la carpeta de destino, incluso si el índice está "corrompido" con
+    /// una entrada maliciosa.
+    #[test]
+    #[serial]
+    fn test_get_rechaza_indice_con_entrada_maliciosa_no_sale_del_destino() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+
+        let key = read_vault_key(&vault_dir, "testpassword123456").unwrap();
+
+        // Construir un índice "corrompido" con una entrada maliciosa (traversal).
+        // El scope suelta el lock de la bóveda antes de abrirla de nuevo con get_with_key.
+        {
+            let mut v = Vault::open_with_key(&vault_dir, &key).unwrap();
+            v.index.entries.push(Entry {
+                name: "../fuera.txt".to_string(),
+                blob: "falso.blob".to_string(),
+                size: 0,
+            });
+            v.save_index().unwrap();
+        }
+
+        // Un archivo fuera del destino que no debe tocarse nunca.
+        let fuera = tmp.path().join("fuera.txt");
+        fs::write(&fuera, b"datos sensibles que no deben modificarse").unwrap();
+        let contenido_antes = fs::read(&fuera).unwrap();
+
+        let out_dir = tmp.path().join("out");
+        let err = get_with_key(
+            &vault_dir, "../fuera.txt", &out_dir, false, &key, &config, false, None,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("traversal") || err.to_string().contains("no permitido"),
+            "error debe mencionar traversal o nombre no permitido, obtuve: {}",
+            err
+        );
+
+        // El archivo fuera del destino debe estar intacto (prueba real de que
+        // get_with_key no escribió fuera de la carpeta de destino).
+        assert_eq!(fs::read(&fuera).unwrap(), contenido_antes);
+    }
+
+    /// cmd_get no sobrescribe un archivo que ya existe en la carpeta de destino.
+    #[test]
+    #[serial]
+    fn test_get_no_sobrescribe_archivo_existente() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+        let f1 = create_test_file(tmp.path(), "f.txt", b"contenido original");
+        cmd_add(&vault_dir, &[f1], false, &config, false).unwrap();
+
+        let out_dir = tmp.path().join("out");
+        cmd_get(&vault_dir, "f.txt", &out_dir, false, &config, false).unwrap();
+
+        // Escribir un archivo diferente en el mismo destino.
+        fs::write(out_dir.join("f.txt"), b"contenido que no debe sobrescribirse").unwrap();
+
+        let err = cmd_get(&vault_dir, "f.txt", &out_dir, false, &config, false).unwrap_err();
+        assert!(
+            err.to_string().contains("ya existe"),
+            "get debe rechazar sobrescribir, obtuve: {}",
+            err
+        );
+        assert_eq!(
+            fs::read(out_dir.join("f.txt")).unwrap(),
+            b"contenido que no debe sobrescribirse",
+            "el archivo existente no debe modificarse"
+        );
+    }
+
+    /// cmd_rm rechaza un nombre con path traversal y no borra nada de la bóveda.
+    #[test]
+    #[serial]
+    fn test_rm_rechaza_nombre_peligroso_no_borra_nada() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+        let f1 = create_test_file(tmp.path(), "f.txt", b"contenido");
+        cmd_add(&vault_dir, &[f1], false, &config, false).unwrap();
+
+        let antes = {
+            let v = Vault::open_with_password(&vault_dir, "testpassword123456").unwrap();
+            v.index.entries.len()
+        };
+
+        // Intentar eliminar un nombre con traversal: debe fallar.
+        let err = cmd_rm(&vault_dir, "../f.txt", &config, false).unwrap_err();
+        assert!(
+            err.to_string().contains("traversal") || err.to_string().contains("no permitido"),
+            "rm debe rechazar traversal, obtuve: {}",
+            err
+        );
+
+        // La bóveda no debe haberse modificado.
+        let despues = {
+            let v = Vault::open_with_password(&vault_dir, "testpassword123456").unwrap();
+            v.index.entries.len()
+        };
+        assert_eq!(antes, despues, "rm fallido no debe eliminar entradas");
     }
 
     #[test]
