@@ -1502,7 +1502,8 @@ pub(crate) fn verify_with_key(
         }
     }
 
-    // Blobs huérfanos (no están en el índice)
+    // Blobs huérfanos (no están en el índice) y residuos de escritura
+    // interrumpida (.part de una descifrado/escritura no finalizada).
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
@@ -1510,6 +1511,15 @@ pub(crate) fn verify_with_key(
             print_warning(
                 config,
                 &format!("Blob huérfano detectado (no está en el índice): {}", name),
+            );
+        }
+        if name.ends_with(".part") {
+            print_warning(
+                config,
+                &format!(
+                    "Residuo de escritura interrumpida detectado (archivo parcial): {}",
+                    name
+                ),
             );
         }
     }
@@ -2191,6 +2201,36 @@ mod tests {
         assert!(
             cmd_get(&vault_dir, "f.txt", &out_dir, false, &config, false).is_err(),
             "get con blob truncado debe fallar"
+        );
+    }
+
+    /// Cierre brusco: una escritura interrumpida deja residuos `.part` y `.bak`
+    /// en la carpeta de la bóveda. La bóveda debe seguir abriéndose y `verify`
+    /// debe completarse sin panic (avisando sobre el `.part` huérfano).
+    #[test]
+    #[serial]
+    fn test_integrity_escritura_interrumpida_part_y_bak() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+        let f1 = create_test_file(tmp.path(), "f.txt", b"contenido a proteger");
+        cmd_add(&vault_dir, &[f1], false, &config, false).unwrap();
+
+        // Simular escritura interrumpida: residuos .part y .bak en la bóveda.
+        fs::write(
+            vault_dir.join("descarga.interrumpida.part"),
+            b"datos parciales",
+        )
+        .unwrap();
+        fs::write(vault_dir.join("index.bak"), b"copia de seguridad antigua").unwrap();
+
+        // La bóveda debe seguir abriéndose (no hay panic ni fallo por los residuos).
+        let key = read_vault_key(&vault_dir, "testpassword123456").unwrap();
+        Vault::open_with_key(&vault_dir, &key).unwrap();
+
+        // verify debe completarse sin panic (avisará sobre el .part huérfano).
+        assert!(
+            cmd_verify(&vault_dir, &config).is_ok(),
+            "verify debe tolerar residuos .part/.bak sin fallar"
         );
     }
 
