@@ -2871,7 +2871,13 @@ mod tests {
         };
         let antes_blobs = fs::read_dir(&vault_dir)
             .unwrap()
-            .filter(|e| e.as_ref().unwrap().path().extension().map_or(false, |ext| ext == "blob"))
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "blob")
+            })
             .count();
 
         let err = cmd_add(&vault_dir, &[no_existe], false, &config, false).unwrap_err();
@@ -2888,10 +2894,22 @@ mod tests {
         };
         let despues_blobs = fs::read_dir(&vault_dir)
             .unwrap()
-            .filter(|e| e.as_ref().unwrap().path().extension().map_or(false, |ext| ext == "blob"))
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "blob")
+            })
             .count();
-        assert_eq!(antes, despues, "cmd_add fallido no debe añadir entradas al índice");
-        assert_eq!(antes_blobs, despues_blobs, "cmd_add fallido no debe crear blobs");
+        assert_eq!(
+            antes, despues,
+            "cmd_add fallido no debe añadir entradas al índice"
+        );
+        assert_eq!(
+            antes_blobs, despues_blobs,
+            "cmd_add fallido no debe crear blobs"
+        );
     }
 
     /// validate_safe_name (usada por cmd_add vía collect_files) rechaza nombres
@@ -2936,7 +2954,14 @@ mod tests {
 
         let out_dir = tmp.path().join("out");
         let err = get_with_key(
-            &vault_dir, "../fuera.txt", &out_dir, false, &key, &config, false, None,
+            &vault_dir,
+            "../fuera.txt",
+            &out_dir,
+            false,
+            &key,
+            &config,
+            false,
+            None,
         )
         .unwrap_err();
         assert!(
@@ -2963,7 +2988,11 @@ mod tests {
         cmd_get(&vault_dir, "f.txt", &out_dir, false, &config, false).unwrap();
 
         // Escribir un archivo diferente en el mismo destino.
-        fs::write(out_dir.join("f.txt"), b"contenido que no debe sobrescribirse").unwrap();
+        fs::write(
+            out_dir.join("f.txt"),
+            b"contenido que no debe sobrescribirse",
+        )
+        .unwrap();
 
         let err = cmd_get(&vault_dir, "f.txt", &out_dir, false, &config, false).unwrap_err();
         assert!(
@@ -3030,7 +3059,10 @@ mod tests {
 
         // La bóveda y todos sus derivados viven bajo el base inyectado (temp dir
         // que simula la carpeta junto al .exe), nunca bajo %APPDATA% del sistema.
-        assert!(vault_dir.starts_with(base.path()), "bóveda fuera del base inyectado");
+        assert!(
+            vault_dir.starts_with(base.path()),
+            "bóveda fuera del base inyectado"
+        );
         if let Ok(d) = env::var("APPDATA") {
             let sys = PathBuf::from(d);
             assert!(
@@ -3046,9 +3078,13 @@ mod tests {
         fs::create_dir_all(src.join("sub").join("profunda")).unwrap();
         fs::write(src.join("a.txt"), b"contenido A").unwrap();
         fs::write(src.join("sub").join("b.txt"), b"contenido B").unwrap();
-        fs::write(src.join("sub").join("profunda").join("c.txt"), b"contenido C").unwrap();
+        fs::write(
+            src.join("sub").join("profunda").join("c.txt"),
+            b"contenido C",
+        )
+        .unwrap();
 
-        cmd_add(&vault_dir, &[src.clone()], true, &config, false).unwrap();
+        cmd_add(&vault_dir, std::slice::from_ref(&src), true, &config, false).unwrap();
 
         // Listado: 3 entradas con rutas relativas que preservan el árbol.
         let nombres: Vec<_> = {
@@ -3091,15 +3127,7 @@ mod tests {
         assert!(!despues.iter().any(|e| e == "origen/sub/b.txt"));
 
         // El archivo borrado ya no está en la bóveda.
-        let err = cmd_get(
-            &vault_dir,
-            "origen/sub/b.txt",
-            &out,
-            false,
-            &config,
-            false,
-        )
-        .unwrap_err();
+        let err = cmd_get(&vault_dir, "origen/sub/b.txt", &out, false, &config, false).unwrap_err();
         assert!(err.to_string().contains("no está en la bóveda"));
 
         // Ninguna ruta tocada queda fuera del base inyectado (garantía de
@@ -3172,7 +3200,10 @@ mod tests {
         assert_eq!(list_downloads(tmp.path()).unwrap().len(), 0);
         // La carpeta base se vacía pero no se borra ella misma.
         assert!(tmp.path().exists());
-        assert!(!tmp.path().join("sub").exists(), "la subcarpeta debe haberse vaciado");
+        assert!(
+            !tmp.path().join("sub").exists(),
+            "la subcarpeta debe haberse vaciado"
+        );
     }
 
     /// Crea un enlace simbólico si el entorno lo permite (en Windows puede
@@ -3210,7 +3241,10 @@ mod tests {
         // El destino externo no debe haberse tocado ni borrado.
         assert_eq!(fs::read(&externo).unwrap(), b"dato externo sensible");
         // El propio enlace debe seguir existiendo (no se eliminó como si fuera el destino).
-        assert!(enlace.exists(), "el vínculo no debe borrarse como si fuera el archivo destino");
+        assert!(
+            enlace.exists(),
+            "el vínculo no debe borrarse como si fuera el archivo destino"
+        );
     }
 
     /// Punto 10 (descargas): extraer (get) deja los archivos descifrados en la
@@ -3226,7 +3260,10 @@ mod tests {
         let descargas = tmp.path().join("Descargas_Boveda");
         cmd_get(&vault_dir, "f.txt", &descargas, false, &config, false).unwrap();
 
-        assert!(descargas.join("f.txt").exists(), "el archivo debe estar en la carpeta de descargas");
+        assert!(
+            descargas.join("f.txt").exists(),
+            "el archivo debe estar en la carpeta de descargas"
+        );
         assert_eq!(
             fs::read(descargas.join("f.txt")).unwrap(),
             b"contenido descarga",
