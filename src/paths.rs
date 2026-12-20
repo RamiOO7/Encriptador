@@ -85,7 +85,7 @@ pub(crate) fn ensure_blocked_files_file() -> Result<()> {
 
 /// Marca una ruta como oculta en Windows (no-op en otros SO), sin lanzar procesos.
 #[cfg(target_os = "windows")]
-fn set_hidden(path: &Path) -> Result<()> {
+pub(crate) fn set_hidden(path: &Path) -> Result<()> {
     let mut wide: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
     wide.push(0);
     let ok = unsafe {
@@ -103,7 +103,7 @@ fn set_hidden(path: &Path) -> Result<()> {
 
 /// No-op en plataformas no-Windows.
 #[cfg(not(target_os = "windows"))]
-fn set_hidden(_path: &Path) -> Result<()> {
+pub(crate) fn set_hidden(_path: &Path) -> Result<()> {
     Ok(())
 }
 
