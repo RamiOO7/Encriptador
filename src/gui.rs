@@ -636,16 +636,32 @@ impl BovedaApp {
 
                         ui.add_space(4.0);
 
+                        // Rate limiting: si hay un bloqueo activo, el botón de
+                        // desbloqueo se deshabilita y muestra una cuenta atrás.
+                        let bloqueo_restante = self
+                            .locked_until
+                            .map(|until| until.saturating_duration_since(Instant::now()))
+                            .unwrap_or(Duration::ZERO);
+                        let bloqueado = !bloqueo_restante.is_zero();
+                        let btn_texto: String = if bloqueado {
+                            format!("Desbloquear ({} s)", bloqueo_restante.as_secs().max(1))
+                        } else if confirm {
+                            "Aceptar".to_string()
+                        } else {
+                            "Desbloquear bóveda".to_string()
+                        };
+
                         let btn_aceptar = egui::Button::new(
-                            egui::RichText::new("Aceptar")
+                            egui::RichText::new(&btn_texto)
                                 .color(egui::Color32::WHITE)
                                 .strong(),
                         )
-                        .fill(c.primario)
+                        .fill(if bloqueado { c.tarjeta_oscuro } else { c.primario })
                         .rounding(12.0)
                         .min_size(egui::Vec2::new(120.0, 44.0));
-                        if ui.add(btn_aceptar).clicked()
-                            || ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        if ui.add_enabled(!bloqueado, btn_aceptar).clicked()
+                            || (!bloqueado
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                         {
                             self.password = Zeroizing::new(self.password_buffer.to_string());
                             if confirm {
@@ -653,6 +669,14 @@ impl BovedaApp {
                                     Zeroizing::new(self.password_confirm_buffer.to_string());
                             }
                             submitted = true;
+                        }
+
+                        if bloqueado {
+                            ui.add_space(8.0);
+                            ui.colored_label(
+                                c.advertencia,
+                                "Demasiados intentos fallidos. Espera antes de volver a intentarlo.",
+                            );
                         }
 
                         if !self.status_message.is_empty() {
@@ -733,13 +757,16 @@ impl BovedaApp {
         if self.password.is_empty() {
             bail!("Escribe la contraseña");
         }
-        // Rate limiting: si estamos en periodo de bloqueo, rechazar sin probar.
+        // Rate limiting: si estamos en periodo de bloqueo, este intento cuenta
+        // como otro fallo y extiende el bloqueo sin probar la contraseña.
         if let Some(until) = self.locked_until {
             let now = Instant::now();
             let remaining = until.saturating_duration_since(now);
             if !remaining.is_zero() {
-                let rem = remaining.as_secs().max(1);
-                bail!("Demasiados intentos fallidos. Inténtalo de nuevo en {rem} segundos.");
+                self.failed_attempts += 1;
+                let delay = lockout_delay_secs(self.failed_attempts).min(60);
+                self.locked_until = Some(now + Duration::from_secs(delay));
+                bail!("Demasiados intentos fallidos. Inténtalo de nuevo en {delay} segundos.");
             } else {
                 self.locked_until = None;
                 self.failed_attempts = 0;
@@ -2620,6 +2647,11 @@ impl eframe::App for BovedaApp {
                             self.set_status(&format!("{e}"), true);
                         }
                     }
+                    // Refrescar cada segundo mientras haya un bloqueo activo
+                    // para que la cuenta atrás del botón vaya disminuyendo.
+                    if self.locked_until.is_some() {
+                        ctx.request_repaint_after(Duration::from_secs(1));
+                    }
                 }
                 Screen::Main => self.draw_main_screen(ctx, ui),
                 Screen::Downloads => self.draw_downloads_screen(ui),
@@ -3045,5 +3077,71 @@ mod gui_tests {
         let seg_tam: Vec<u64> = segunda.iter().map(|i| app.files[*i].size).collect();
         assert_eq!(prim_tam, vec![2, 10, 20]);
         assert_eq!(seg_tam, vec![20, 10, 2]);
+    }
+
+    /// Rate limiting: tras N fallos consecutivos se activa un bloqueo con
+    /// retraso (tope 60 s); los intentos durante el bloqueo cuentan como
+    /// fallos y extienden el bloqueo; el siguiente intento se rechaza sin
+    /// probar la contraseña; tras un acierto el contador vuelve a 0.
+    #[test]
+    fn test_gui_rate_limite_bloquea_tras_fallos() {
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion();
+        app.screen = Screen::Unlock;
+
+        let clave_correcta = "testpassword123456";
+
+        // 7 fallos consecutivos: el retraso llega a 60 s (tope).
+        for _ in 0..7 {
+            app.password = Zeroizing::new("contraseña incorrecta".to_string());
+            app.try_unlock_sync().unwrap_err();
+        }
+        assert!(
+            app.locked_until.is_some(),
+            "debería haber bloqueo tras 7 fallos"
+        );
+        assert_eq!(app.failed_attempts, 7);
+
+        // El retraso tras 7 fallos debe ser el tope de 60 s.
+        let ahora = Instant::now();
+        let restante = app.locked_until.unwrap().saturating_duration_since(ahora);
+        assert!(
+            restante >= Duration::from_secs(59),
+            "retraso tras 7 fallos debe ser cerca de 60 s, fue {restante:?}"
+        );
+
+        // Intento durante el bloqueo (incluso con la clave correcta): se
+        // rechaza por rate limiting sin probar la contraseña y cuenta como
+        // otro fallo, extendiendo el bloqueo.
+        app.password = Zeroizing::new(clave_correcta.to_string());
+        let err = app.try_unlock_sync().unwrap_err();
+        assert!(
+            err.to_string().contains("Demasiados intentos fallidos"),
+            "esperado rate limiting, obtuve: {}",
+            err
+        );
+        assert_eq!(app.failed_attempts, 8);
+
+        // Reiniciar estado para probar la ruta de acierto tras expiración
+        // de un bloqueo corto (3 fallos => 4 s).
+        app.failed_attempts = 0;
+        app.locked_until = None;
+        for _ in 0..3 {
+            app.password = Zeroizing::new("contraseña incorrecta".to_string());
+            app.try_unlock_sync().unwrap_err();
+        }
+        assert_eq!(app.failed_attempts, 3);
+        let corto = app
+            .locked_until
+            .unwrap()
+            .saturating_duration_since(Instant::now());
+        assert!(corto >= Duration::from_secs(3));
+
+        // Esperar expiración del bloqueo corto y entonces el acierto limpia
+        // todo: contador a 0 y sin bloqueo.
+        std::thread::sleep(corto + Duration::from_secs(1));
+        app.password = Zeroizing::new(clave_correcta.to_string());
+        app.try_unlock_sync().unwrap();
+        assert_eq!(app.failed_attempts, 0);
+        assert!(app.locked_until.is_none());
     }
 }
