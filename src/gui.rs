@@ -214,6 +214,9 @@ pub(crate) struct BovedaApp {
     change_old_buffer: Zeroizing<String>,
     change_new_buffer: Zeroizing<String>,
     change_new_confirm_buffer: Zeroizing<String>,
+    // Nueva contraseña pendiente de re-derivar en la clave de sesión tras
+    // confirmar el cambio en el hilo de trabajo (punto e del pasted 67ca).
+    password_change_pending: Option<String>,
 
     // Auto-bloqueo ya disparó (bóveda bloqueada por inactividad): no reiniciar el
     // temporizador hasta que el usuario desbloquee explícamente.
@@ -269,6 +272,7 @@ impl Default for BovedaApp {
             change_old_buffer: Zeroizing::new(String::new()),
             change_new_buffer: Zeroizing::new(String::new()),
             change_new_confirm_buffer: Zeroizing::new(String::new()),
+            password_change_pending: None,
             auto_lock_blocked: false,
             watchdog_last_activity: Arc::new(Mutex::new(Instant::now())),
             watchdog_should_lock: Arc::new(AtomicBool::new(false)),
@@ -326,6 +330,13 @@ impl BovedaApp {
                     self.set_status(&text, false);
                     self.loading = false;
                     self.progress = None;
+                    // Re-derivar la clave de sesión con la nueva contraseña
+                    // tras un cambio exitoso (punto e).
+                    if let Some(new_pass) = self.password_change_pending.take() {
+                        if let Ok(key) = read_vault_key(&self.vault_path, &new_pass) {
+                            self.vault_key = Some(key);
+                        }
+                    }
                 }
                 WorkerMsg::Done(OpResult::Error(text)) => {
                     self.set_status(&text, true);
@@ -2258,25 +2269,33 @@ impl BovedaApp {
 
     /// Cambia la contraseña maestra (no recifra los datos: solo re-envuelve la clave de bóveda).
     fn submit_change_password(&mut self) {
-        if self.change_new_password != self.change_new_confirm {
+        // Los campos de texto editan los *_buffer, no los campos Zeroizing
+        // vacíos. Leer de los buffers es lo que el usuario escribió.
+        let old = self.change_old_buffer.trim().to_string();
+        let new = self.change_new_buffer.trim().to_string();
+        let confirm = self.change_new_confirm_buffer.trim().to_string();
+
+        if new != confirm {
             self.set_status("La nueva contraseña y su confirmación no coinciden", true);
             return;
         }
-        if self.change_new_password.chars().count() < MIN_PASS_LEN {
+        if new.chars().count() < MIN_PASS_LEN {
             self.set_status(
                 &format!("Contraseña demasiado corta (mínimo {MIN_PASS_LEN} caracteres)"),
                 true,
             );
             return;
         }
-        if self.change_old_password.is_empty() {
+        if old.is_empty() {
             self.set_status("Escribe la contraseña actual", true);
             return;
         }
 
+        // Guardar la nueva contraseña para re-derivar la clave de sesión
+        // tras confirmar el cambio en el hilo de trabajo.
+        self.password_change_pending = Some(new.clone());
+
         let vault_path = self.vault_path.clone();
-        let old_pass = self.change_old_password.clone();
-        let new_pass = self.change_new_password.clone();
         let config = self.config.clone();
         let tx = self.worker.tx.clone();
         self.loading = true;
@@ -2285,8 +2304,8 @@ impl BovedaApp {
         thread::spawn(move || {
             let result = (move || -> Result<String> {
                 // read_vault_key valida que la contraseña antigua es correcta.
-                let _key = read_vault_key(&vault_path, &old_pass)?;
-                passwd_with_password(&vault_path, &old_pass, &new_pass, &config, false)?;
+                let _key = read_vault_key(&vault_path, &old)?;
+                passwd_with_password(&vault_path, &old, &new, &config, false)?;
                 Ok("Contraseña cambiada correctamente.".to_string())
             })();
             match result {
@@ -2299,7 +2318,10 @@ impl BovedaApp {
             }
         });
 
-        self.clear_password_fields();
+        // Limpiar buffers de edición tras lanzar el hilo (ya copiados arriba).
+        self.change_old_buffer = Zeroizing::new(String::new());
+        self.change_new_buffer = Zeroizing::new(String::new());
+        self.change_new_confirm_buffer = Zeroizing::new(String::new());
     }
 
     /// Punto de entrada de la app de escritorio.
@@ -2628,13 +2650,19 @@ mod gui_tests {
         (tmp, vault_dir, app)
     }
 
-    /// Procesa los mensajes asíncronos del worker durante un breve periodo.
+    /// Procesa los mensajes asíncronos del worker hasta recibir un Done
+    /// (loading vuelve a false) o hasta un timeout de 15 s.
     fn drain_worker(app: &mut BovedaApp) {
         let ctx = egui::Context::default();
-        for _ in 0..30 {
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(15) {
             app.poll_worker(&ctx);
-            std::thread::sleep(Duration::from_millis(30));
+            if !app.loading {
+                return; // Ya se procesó el mensaje Done.
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
+        panic!("drain_worker timed out waiting for worker message");
     }
 
     #[test]
@@ -2736,5 +2764,130 @@ mod gui_tests {
 
         // No debería haber cambiado nada
         assert_eq!(app.files.len(), 2);
+    }
+
+    /// Rellena los tres buffers de cambiar contraseña y pulsa "Cambiar".
+    fn fill_and_submit_change(app: &mut BovedaApp, old: &str, new: &str, confirm: &str) {
+        app.change_old_buffer = Zeroizing::new(old.to_string());
+        app.change_new_buffer = Zeroizing::new(new.to_string());
+        app.change_new_confirm_buffer = Zeroizing::new(confirm.to_string());
+        app.submit_change_password();
+    }
+
+    #[test]
+    fn test_gui_cambiar_contrasena_correcto() {
+        let (_tmp, vault_dir, mut app) = setup_test_vault_and_app();
+        app.screen = Screen::ChangePassword;
+
+        // CAUSA DEL FALLO: submit_change_password lee change_old_password /
+        // change_new_password (siempre vacíos) en lugar de los *_buffer donde
+        // el usuario escribe. Por eso siempre rechaza con "demasiado corta".
+        fill_and_submit_change(
+            &mut app,
+            "testpassword123456",
+            "nuevapassword123456",
+            "nuevapassword123456",
+        );
+        drain_worker(&mut app);
+
+        // Con el bug, este assert falla: el status es error, no éxito.
+        assert!(
+            !app.status_is_error,
+            "cambio correcto falló: {}",
+            app.status_message
+        );
+        assert_eq!(app.status_message, "Contraseña cambiada correctamente.");
+
+        // La nueva contraseña abre la bóveda, la antigua ya no.
+        // (Scope para soltar el .lock antes de get_with_key.)
+        {
+            let v_nueva = Vault::open_with_password(&vault_dir, "nuevapassword123456");
+            assert!(v_nueva.is_ok(), "la nueva contraseña debe abrir la bóveda");
+        }
+        {
+            let v_vieja = Vault::open_with_password(&vault_dir, "testpassword123456");
+            assert!(v_vieja.is_err(), "la contraseña antigua ya no debe abrir");
+        }
+
+        // Los archivos siguen extrayéndose con la nueva clave.
+        let key = read_vault_key(&vault_dir, "nuevapassword123456").unwrap();
+        let out = _tmp.path().join("out");
+        let res = get_with_key(
+            &vault_dir,
+            "file1.txt",
+            &out,
+            false,
+            &key,
+            &Config::default(),
+            false,
+            None,
+        );
+        match &res {
+            Ok(()) => {}
+            Err(e) => panic!("get_with_key falló: {e}"),
+        }
+        assert!(res.is_ok(), "se debe poder extraer tras cambiar contraseña");
+        assert_eq!(
+            fs::read(out.join("file1.txt")).unwrap(),
+            b"contenido archivo 1"
+        );
+    }
+
+    #[test]
+    fn test_gui_cambiar_contrasena_actual_erronea() {
+        let (_tmp, _vault_dir, mut app) = setup_test_vault_and_app();
+        app.screen = Screen::ChangePassword;
+
+        fill_and_submit_change(
+            &mut app,
+            "contraseñaerrónea123",
+            "nuevapass1234",
+            "nuevapass1234",
+        );
+        drain_worker(&mut app);
+
+        assert!(
+            app.status_is_error,
+            "debe reportar error de contraseña actual"
+        );
+        assert!(
+            app.status_message.contains("incorrecta") || app.status_message.contains("actual"),
+            "mensaje de error inesperado: {}",
+            app.status_message
+        );
+    }
+
+    #[test]
+    fn test_gui_cambiar_contrasena_confirmacion_distinta() {
+        let (_tmp, _vault_dir, mut app) = setup_test_vault_and_app();
+        app.screen = Screen::ChangePassword;
+
+        fill_and_submit_change(
+            &mut app,
+            "testpassword123456",
+            "nuevapassword123456",
+            "otradistinta1234",
+        );
+        // No hay hilo (retorna antes), no hace falta drain_worker.
+        assert!(app.status_is_error, "debe reportar que no coinciden");
+        assert!(
+            app.status_message.contains("no coinciden"),
+            "mensaje inesperado: {}",
+            app.status_message
+        );
+    }
+
+    #[test]
+    fn test_gui_cambiar_contrasena_nueva_corta() {
+        let (_tmp, _vault_dir, mut app) = setup_test_vault_and_app();
+        app.screen = Screen::ChangePassword;
+
+        fill_and_submit_change(&mut app, "testpassword123456", "abc", "abc");
+        assert!(app.status_is_error, "debe reportar contraseña corta");
+        assert!(
+            app.status_message.contains("demasiado corta"),
+            "mensaje inesperado: {}",
+            app.status_message
+        );
     }
 }
