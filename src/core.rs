@@ -1940,6 +1940,76 @@ mod tests {
         roundtrip(&vec![0xCDu8; CHUNK * 3 + CHUNK / 2]);
     }
 
+    /// Archivos grandes: round-trip de 100 MB comparando SHA-256, con tiempo medido.
+    #[test]
+    #[serial]
+    fn test_encrypt_decrypt_grande_100mb_sha256() {
+        use sha2::{Digest, Sha256};
+        use std::fs::File;
+        use std::io::Write;
+        use std::time::Instant;
+
+        let tmp = tempdir().unwrap();
+        let vault_dir = tmp.path().join("vault");
+        let v = make_vault(&vault_dir);
+        let key = &v.key;
+
+        // Archivo de 100 MB escrito por chunks para no consumir toda la RAM.
+        let total: u64 = 100 * 1024 * 1024;
+        let src = tmp.path().join("grande.bin");
+        {
+            let mut file = File::create(&src).unwrap();
+            let chunk = vec![0x3Fu8; 1024 * 1024];
+            let mut written = 0u64;
+            while written < total {
+                let n = chunk.len().min((total - written) as usize);
+                file.write_all(&chunk[..n]).unwrap();
+                written += n as u64;
+            }
+            file.sync_all().unwrap();
+        }
+
+        // SHA-256 del original.
+        let mut hasher = Sha256::new();
+        hasher.update(fs::read(&src).unwrap());
+        let hash_orig = hasher.finalize();
+
+        // Cifrar (streaming por bloques de 64 KiB).
+        let blob = tmp.path().join("grande.blob");
+        let inicio = Instant::now();
+        let size_enc = encrypt_file_with_progress(key, &src, &blob, None).unwrap();
+        let t_cifrar = inicio.elapsed();
+        assert_eq!(
+            size_enc, total,
+            "el blob cifrado debe tener el mismo tamaño"
+        );
+
+        // Descifrar.
+        let dst = tmp.path().join("grande.desc.bin");
+        let inicio = Instant::now();
+        decrypt_file(key, &blob, &dst, None).unwrap();
+        let t_descifrar = inicio.elapsed();
+        let size_dec = fs::metadata(&dst).unwrap().len();
+        assert_eq!(
+            size_dec, total,
+            "el archivo descifrado debe tener el mismo tamaño"
+        );
+
+        // SHA-256 del descifrado debe coincidir con el original.
+        let mut hasher2 = Sha256::new();
+        hasher2.update(fs::read(&dst).unwrap());
+        let hash_dec = hasher2.finalize();
+        assert_eq!(
+            hash_orig, hash_dec,
+            "SHA-256 del archivo de 100 MB debe coincidir tras cifrar/descifrar"
+        );
+
+        eprintln!(
+            "100 MB round-trip: cifrar {:?}, descifrar {:?}",
+            t_cifrar, t_descifrar
+        );
+    }
+
     #[test]
     #[serial]
     fn test_full_vault_workflow() {
