@@ -383,6 +383,36 @@ impl BovedaApp {
     }
 
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    /// Calcula los índices de archivo ya filtrados por búsqueda y ordenados
+    /// según `sort_by_size` / `sort_reverse`. El nombre se compara sin
+    /// distinguir mayúsculas. Usado al pintar la lista y en los tests de GUI.
+    fn ordenar_indices(&self) -> Vec<usize> {
+        let filtro = self.search_files.to_lowercase();
+        let mut indices: Vec<usize> = self
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.name.to_lowercase().contains(&filtro))
+            .map(|(i, _)| i)
+            .collect();
+        indices.sort_by(|&a, &b| {
+            let cmp = if self.sort_by_size {
+                self.files[a].size.cmp(&self.files[b].size)
+            } else {
+                self.files[a]
+                    .name
+                    .to_lowercase()
+                    .cmp(&self.files[b].name.to_lowercase())
+            };
+            if self.sort_reverse {
+                cmp.reverse()
+            } else {
+                cmp
+            }
+        });
+        indices
+    }
+
     // Pantalla de inicio
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -1273,26 +1303,7 @@ impl BovedaApp {
                 ui.add_space(10.0);
 
                 // Índices de archivos que pasan el filtro de búsqueda, ordenados.
-                let filtro = self.search_files.to_lowercase();
-                let mut indices: Vec<usize> = self
-                    .files
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, e)| e.name.to_lowercase().contains(&filtro))
-                    .map(|(i, _)| i)
-                    .collect();
-                indices.sort_by(|&a, &b| {
-                    let cmp = if self.sort_by_size {
-                        self.files[a].size.cmp(&self.files[b].size)
-                    } else {
-                        self.files[a].name.cmp(&self.files[b].name)
-                    };
-                    if self.sort_reverse {
-                        cmp.reverse()
-                    } else {
-                        cmp
-                    }
-                });
+                let indices = self.ordenar_indices();
 
                 // Filtro y ordenación.
                 ui.horizontal(|ui| {
@@ -1306,13 +1317,51 @@ impl BovedaApp {
                             ui.text_edit_singleline(&mut self.search_files);
                         });
                     ui.add_space(16.0);
-                    if style_btn(ui, "Ordenar por nombre", c.primario) {
-                        self.sort_by_size = false;
-                        self.sort_reverse = false;
+                    let nombre_activo = !self.sort_by_size;
+                    let tamaño_activo = self.sort_by_size;
+                    let btn_nombre_texto = if nombre_activo {
+                        if self.sort_reverse {
+                            "Ordenar por nombre (Z-A)"
+                        } else {
+                            "Ordenar por nombre (A-Z)"
+                        }
+                    } else {
+                        "Ordenar por nombre"
+                    };
+                    let btn_tamaño_texto = if tamaño_activo {
+                        if self.sort_reverse {
+                            "Ordenar por tamaño (Z-A)"
+                        } else {
+                            "Ordenar por tamaño (A-Z)"
+                        }
+                    } else {
+                        "Ordenar por tamaño"
+                    };
+                    let btn_nombre_color = if nombre_activo {
+                        c.primario_hover
+                    } else {
+                        c.primario
+                    };
+                    let btn_tamaño_color = if tamaño_activo {
+                        c.primario_hover
+                    } else {
+                        c.primario
+                    };
+                    if style_btn(ui, btn_nombre_texto, btn_nombre_color) {
+                        if !self.sort_by_size {
+                            self.sort_reverse = !self.sort_reverse;
+                        } else {
+                            self.sort_by_size = false;
+                            self.sort_reverse = false;
+                        }
                     }
-                    if style_btn(ui, "Ordenar por tamaño", c.primario) {
-                        self.sort_by_size = true;
-                        self.sort_reverse = false;
+                    if style_btn(ui, btn_tamaño_texto, btn_tamaño_color) {
+                        if self.sort_by_size {
+                            self.sort_reverse = !self.sort_reverse;
+                        } else {
+                            self.sort_by_size = true;
+                            self.sort_reverse = false;
+                        }
                     }
                     ui.add_space(16.0);
                     ui.label(
@@ -2889,5 +2938,112 @@ mod gui_tests {
             "mensaje inesperado: {}",
             app.status_message
         );
+    }
+
+    /// Crea una bóveda con archivos de nombres y tamaños variados para
+    /// probar la ordenación.
+    #[allow(clippy::field_reassign_with_default)]
+    fn setup_ordenacion() -> (TempDir, PathBuf, BovedaApp) {
+        let tmp = TempDir::new().unwrap();
+        let vault_dir = tmp.path().join("boveda_datos");
+        init_with_password(&vault_dir, "testpassword123456", &Config::default(), false).unwrap();
+
+        fs::write(tmp.path().join("B.txt"), b"BB").unwrap(); // 2 bytes
+        fs::write(tmp.path().join("a.txt"), b"aaaaaaaaaa").unwrap(); // 10 bytes
+        fs::write(tmp.path().join("c.txt"), b"cccccccccccccccccccc").unwrap(); // 20 bytes
+
+        let key = read_vault_key(&vault_dir, "testpassword123456").unwrap();
+        add_with_key(
+            &vault_dir,
+            &[
+                tmp.path().join("B.txt"),
+                tmp.path().join("a.txt"),
+                tmp.path().join("c.txt"),
+            ],
+            false,
+            &key,
+            &Config::default(),
+            false,
+            None,
+        )
+        .unwrap();
+
+        let vault = Vault::open_with_key(&vault_dir, &key).unwrap();
+        let entries = vault.index.entries.clone();
+
+        let mut app = BovedaApp::default();
+        app.screen = Screen::Main;
+        app.vault_path = vault_dir.clone();
+        app.vault_key = Some(key);
+        app.files = entries;
+
+        (tmp, vault_dir, app)
+    }
+
+    #[test]
+    fn test_gui_ordenar_por_nombre_a_z() {
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion();
+        app.sort_by_size = false;
+        app.sort_reverse = false;
+
+        let orden = app.ordenar_indices();
+        let nombres: Vec<&str> = orden.iter().map(|i| app.files[*i].name.as_str()).collect();
+        // Case-insensitive: "a.txt" < "B.txt" < "c.txt".
+        assert_eq!(nombres, vec!["a.txt", "B.txt", "c.txt"]);
+    }
+
+    #[test]
+    fn test_gui_ordenar_por_nombre_dos_veces_invierte() {
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion();
+        app.sort_by_size = false;
+        app.sort_reverse = false;
+        let primera = app.ordenar_indices();
+
+        // Pulsar "Ordenar por nombre" dos veces debe invertir (Z-A).
+        app.sort_by_size = false;
+        app.sort_reverse = true;
+        let segunda = app.ordenar_indices();
+
+        assert_ne!(primera, segunda, "pulsar dos veces debe invertir el orden");
+        let prim_nombres: Vec<&str> = primera
+            .iter()
+            .map(|i| app.files[*i].name.as_str())
+            .collect();
+        let seg_nombres: Vec<&str> = segunda
+            .iter()
+            .map(|i| app.files[*i].name.as_str())
+            .collect();
+        assert_eq!(prim_nombres, vec!["a.txt", "B.txt", "c.txt"]);
+        assert_eq!(seg_nombres, vec!["c.txt", "B.txt", "a.txt"]);
+    }
+
+    #[test]
+    fn test_gui_ordenar_por_tamaño() {
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion();
+        app.sort_by_size = true;
+        app.sort_reverse = false;
+
+        let orden = app.ordenar_indices();
+        let tamaños: Vec<u64> = orden.iter().map(|i| app.files[*i].size).collect();
+        // B.txt=2, a.txt=10, c.txt=20.
+        assert_eq!(tamaños, vec![2, 10, 20]);
+    }
+
+    #[test]
+    fn test_gui_ordenar_por_tamaño_dos_veces_invierte() {
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion();
+        app.sort_by_size = true;
+        app.sort_reverse = false;
+        let primera = app.ordenar_indices();
+
+        app.sort_by_size = true;
+        app.sort_reverse = true;
+        let segunda = app.ordenar_indices();
+
+        assert_ne!(primera, segunda, "pulsar dos veces debe invertir el orden");
+        let prim_tam: Vec<u64> = primera.iter().map(|i| app.files[*i].size).collect();
+        let seg_tam: Vec<u64> = segunda.iter().map(|i| app.files[*i].size).collect();
+        assert_eq!(prim_tam, vec![2, 10, 20]);
+        assert_eq!(seg_tam, vec![20, 10, 2]);
     }
 }
