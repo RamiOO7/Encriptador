@@ -2648,6 +2648,19 @@ mod tests {
         assert!(al.should_lock(), "a los 600 s debe bloquear");
     }
 
+    /// Reloj inyectable con umbral de 60 s: a los 59 s no bloquea, a los 60 s sí.
+    #[test]
+    fn test_auto_lock_umbral_60_s_no_bloquea_a_59() {
+        let ahora = Arc::new(Mutex::new(Instant::now()));
+        let ahora_c = ahora.clone();
+        let al = AutoLock::with_clock(60, move || *ahora_c.lock().unwrap());
+        assert!(!al.should_lock());
+        *ahora.lock().unwrap() += Duration::from_secs(59);
+        assert!(!al.should_lock(), "a los 59 s no debe bloquear");
+        *ahora.lock().unwrap() += Duration::from_secs(1);
+        assert!(al.should_lock(), "a los 60 s debe bloquear");
+    }
+
     #[test]
     fn test_auto_lock_actividad_reinicia_contador() {
         let ahora = Arc::new(Mutex::new(Instant::now()));

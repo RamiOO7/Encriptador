@@ -87,7 +87,7 @@ const COLORES_OSCUROS: Colores = Colores {
     advertencia: egui::Color32::from_rgb(251, 191, 36), // amber-400 #fbbf24
 };
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Screen {
     /// No hay bóveda aún: crear o abrir existente.
     Start,
@@ -3143,5 +3143,32 @@ mod gui_tests {
         app.try_unlock_sync().unwrap();
         assert_eq!(app.failed_attempts, 0);
         assert!(app.locked_until.is_none());
+    }
+
+    /// Tras un bloqueo (auto-bloqueo por inactividad) no debe quedar ni la
+    /// clave de sesión, ni la contraseña, ni la lista de archivos, y la
+    /// pantalla vuelve al inicio.
+    #[test]
+    fn test_gui_bloquear_no_deja_clave_ni_contrasena_ni_lista() {
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion();
+        app.screen = Screen::Main;
+        app.password = Zeroizing::new("testpassword123456".to_string());
+        app.password_confirm = Zeroizing::new("testpassword123456".to_string());
+
+        assert!(app.vault_key.is_some(), "empezamos desbloqueados");
+        assert!(!app.files.is_empty(), "hay archivos listados");
+
+        let ctx = egui::Context::default();
+        app.ejecutar_bloqueo(&ctx, "Bóveda bloqueada por inactividad");
+
+        assert!(app.vault_key.is_none(), "no debe quedar clave de sesión");
+        assert!(app.password.is_empty(), "no debe quedar contraseña");
+        assert!(
+            app.password_confirm.is_empty(),
+            "no debe quedar contraseña de confirmación"
+        );
+        assert!(app.files.is_empty(), "no debe quedar lista de archivos");
+        assert!(app.selected_files.is_empty(), "no debe haber selección");
+        assert_eq!(app.screen, Screen::Start, "pantalla vuelve al inicio");
     }
 }
