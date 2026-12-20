@@ -45,15 +45,37 @@ egui 0.29 + rfd 0.13).
   (`AutoLock::with_clock`). 59 s no bloquea / 60 s sí (umbral 60 s); el
   ratón reinicia el contador; tras bloquear no queda clave, contraseña ni
   lista de archivos.
-- Punto 7 (ya cubierto): `validate_safe_name` rechaza path traversal `../`,
-  nombres reservados de Windows, `:`, punto/espacio final y rutas absolutas;
-  la extracción no sobrescribe (`get_with_key` revisa `dst.exists()`).
-- Punto 8 (ya cubierto): rutas a partir de `current_exe().parent()`,
-  portable (nada fuera de la carpeta del exe).
+- Punto 7 (commit 4abf943): `validate_safe_name` rechaza path traversal `../`,
+  rutas absolutas, nombres reservados de Windows, `:`, punto/espacio final,
+  componente `.` y bytes NUL/caracteres de control; `cmd_add` rechaza path
+  inexistente y nombres peligrosos sin tocar disco; `get_with_key` rechaza
+  índice con entrada maliciosa y no escribe fuera del destino; `get` no
+  sobrescribe archivo existente; `cmd_rm` valida temprano antes de buscar en
+  el índice.
+  Tests: `test_validate_safe_name_todos_los_casos_peligrosos`,
+  `test_add_rechaza_path_inexistente_no_toca_disco`,
+  `test_add_nombres_peligrosos_rechazados_por_validate_safe_name`,
+  `test_get_rechaza_indice_con_entrada_maliciosa_no_sale_del_destino`,
+  `test_get_no_sobrescribe_archivo_existente`,
+  `test_rm_rechaza_nombre_peligroso_no_borra_nada`.
+- Punto 8 (commit ce6cf2d): rutas a partir de un directorio base inyectado
+  (portable, nada bajo %APPDATA%); crear/add/get/rm/list con recorrido de
+  árbol (subcarpetas preservadas) y todo bajo el base inyectado.
+  Test: `test_portabilidad_base_inyectada_arbol_add_get_rm_list`.
 - Punto 9 (commit 4ba98d6): archivos grandes. Round-trip de 100 MB con
   SHA-256, archivo vacío, 64 KiB exacto y tiempo medido.
-- Punto 10 (ya cubierto): extraer deja en `Descargas_Boveda`, vaciado con
-  confirmación, traversal bloqueado y aviso de archivos sin cifrar.
+- Punto 10 (commit 7300ed2): extraer deja en carpeta de descargas
+  (análogo a Descargas_Boveda); `empty_downloads_dir` borra archivos Y
+  subcarpetas y nunca sigue enlaces simbólicos/puntos de unión; `remove_download`
+  bloquea traversal y enlaces que apunten fuera; política de vaciado.
+  Tests: `test_descargas_vaciar_borra_archivos_y_subcarpetas`,
+  `test_descargas_remove_download_bloquea_symlink_externo`,
+  `test_descargas_extraer_deja_en_carpeta_descargas`, más los preexistentes
+  `test_empty_downloads_dir_borra_archivos_y_devuelve_cero_restantes`,
+  `test_list_downloads_lista_archivos_directos`,
+  `test_remove_download_bloquea_traversal`,
+  `test_remove_download_borra_dentro_de_la_carpeta`,
+  `test_politica_vaciar_descargas_*`.
 
 ### Verificaciones finales (cierre 11)
 - `cargo fmt --check`: limpio.
