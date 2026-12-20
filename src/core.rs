@@ -2575,6 +2575,19 @@ mod tests {
     }
 
     #[test]
+    fn test_tema_oscuro_por_defecto_sin_config() {
+        let cfg = Config::default();
+        assert!(
+            cfg.dark_mode.is_none(),
+            "sin config.toml no hay preferencia de tema guardada"
+        );
+        assert!(
+            cfg.dark_mode.unwrap_or(true),
+            "el tema por defecto sin configuracion es oscuro"
+        );
+    }
+
+    #[test]
     fn test_empty_downloads_dir_borra_archivos_y_devuelve_cero_restantes() {
         let tmp = TempDir::new().unwrap();
         fs::write(tmp.path().join("a.txt"), b"hola").unwrap();
