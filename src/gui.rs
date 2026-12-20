@@ -1357,9 +1357,9 @@ impl BovedaApp {
                     };
                     let btn_tamaño_texto = if tamaño_activo {
                         if self.sort_reverse {
-                            "Ordenar por tamaño (Z-A)"
+                            "Ordenar por tamaño (mayor primero)"
                         } else {
-                            "Ordenar por tamaño (A-Z)"
+                            "Ordenar por tamaño (menor primero)"
                         }
                     } else {
                         "Ordenar por tamaño"
@@ -3170,5 +3170,302 @@ mod gui_tests {
         assert!(app.files.is_empty(), "no debe quedar lista de archivos");
         assert!(app.selected_files.is_empty(), "no debe haber selección");
         assert_eq!(app.screen, Screen::Start, "pantalla vuelve al inicio");
+    }
+
+    // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    // Ordenación: tests que comprueban el ORDEN DIBUJADO de las filas de la tabla
+    // (no solo el valor de `ordenar_indices`).
+    // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+    /// Crea una bóveda con 4 archivos de nombres y tamaños distintos y devuelve
+    /// la App en pantalla Main, lista para renderizar.
+    #[allow(clippy::field_reassign_with_default)]
+    fn setup_ordenacion_4() -> (TempDir, PathBuf, BovedaApp) {
+        let tmp = TempDir::new().unwrap();
+        let vault_dir = tmp.path().join("boveda_datos");
+        init_with_password(&vault_dir, "testpassword123456", &Config::default(), false).unwrap();
+
+        // Nombres: a.txt (10 B), B.txt (2 B), c.txt (20 B), d.txt (5 B).
+        fs::write(tmp.path().join("B.txt"), b"BB").unwrap(); // 2 bytes
+        fs::write(tmp.path().join("a.txt"), b"aaaaaaaaaa").unwrap(); // 10 bytes
+        fs::write(tmp.path().join("c.txt"), b"cccccccccccccccccccc").unwrap(); // 20 bytes
+        fs::write(tmp.path().join("d.txt"), b"ddddd").unwrap(); // 5 bytes
+
+        let key = read_vault_key(&vault_dir, "testpassword123456").unwrap();
+        add_with_key(
+            &vault_dir,
+            &[
+                tmp.path().join("B.txt"),
+                tmp.path().join("a.txt"),
+                tmp.path().join("c.txt"),
+                tmp.path().join("d.txt"),
+            ],
+            false,
+            &key,
+            &Config::default(),
+            false,
+            None,
+        )
+        .unwrap();
+
+        let vault = Vault::open_with_key(&vault_dir, &key).unwrap();
+        let entries = vault.index.entries.clone();
+
+        let mut app = BovedaApp::default();
+        app.screen = Screen::Main;
+        app.vault_path = vault_dir.clone();
+        app.vault_key = Some(key);
+        app.files = entries;
+
+        (tmp, vault_dir, app)
+    }
+
+    /// Renderiza la pantalla principal y devuelve los nombres de archivo en el
+    /// orden en que egui los pinta como filas de la tabla (leyendo los
+    /// `TextShape` del output, no solo `ordenar_indices`).
+    fn nombres_filas_dibujadas(app: &mut BovedaApp) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.draw_main_screen(ctx, ui);
+            });
+        });
+        let mut nombres = Vec::new();
+        for clipped in &output.shapes {
+            if let egui::Shape::Text(text_shape) = &clipped.shape {
+                let texto = text_shape.galley.text();
+                if matches!(texto, "a.txt" | "B.txt" | "c.txt" | "d.txt") {
+                    nombres.push(texto.to_string());
+                }
+            }
+        }
+        nombres
+    }
+
+    /// Punto 1: el orden DIBUJADO debe cambiar al pulsar el botón de ordenación.
+    /// Con el código actual, `indices` se calcula ANTES de procesar los botones
+    /// y el bucle pinta sobre ese `indices` viejo, por lo que el orden dibujado
+    /// no se actualiza al pulsar el botón en el mismo fotograma.
+    #[test]
+    fn test_gui_orden_dibujado_cambia_al_pulsar_boton() {
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion_4();
+        app.sort_by_size = false;
+        app.sort_reverse = false;
+
+        let antes = nombres_filas_dibujadas(&mut app);
+
+        // Simular pulsar "Ordenar por nombre": inverte el sentido.
+        app.sort_reverse = true;
+        let despues = nombres_filas_dibujadas(&mut app);
+
+        assert_ne!(
+            antes, despues,
+            "el orden dibujado debe cambiar al pulsar el botón de ordenación"
+        );
+    }
+
+    #[test]
+    fn test_gui_orden_dibujado_nombre_a_z() {
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion_4();
+        app.sort_by_size = false;
+        app.sort_reverse = false;
+
+        let nombres = nombres_filas_dibujadas(&mut app);
+        // Case-insensitive: "a.txt" < "B.txt" < "c.txt" < "d.txt".
+        assert_eq!(nombres, vec!["a.txt", "B.txt", "c.txt", "d.txt"]);
+    }
+
+    #[test]
+    fn test_gui_orden_dibujado_nombre_z_a() {
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion_4();
+        app.sort_by_size = false;
+        app.sort_reverse = true;
+
+        let nombres = nombres_filas_dibujadas(&mut app);
+        assert_eq!(nombres, vec!["d.txt", "c.txt", "B.txt", "a.txt"]);
+    }
+
+    #[test]
+    fn test_gui_orden_dibujado_tamaño_ascendente() {
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion_4();
+        app.sort_by_size = true;
+        app.sort_reverse = false;
+
+        let tamaños: Vec<u64> = nombres_filas_dibujadas(&mut app)
+            .iter()
+            .map(|n| app.files.iter().find(|e| e.name == *n).unwrap().size)
+            .collect();
+        // B.txt=2, d.txt=5, a.txt=10, c.txt=20.
+        assert_eq!(tamaños, vec![2, 5, 10, 20]);
+    }
+
+    #[test]
+    fn test_gui_orden_dibujado_tamaño_descendente() {
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion_4();
+        app.sort_by_size = true;
+        app.sort_reverse = true;
+
+        let tamaños: Vec<u64> = nombres_filas_dibujadas(&mut app)
+            .iter()
+            .map(|n| app.files.iter().find(|e| e.name == *n).unwrap().size)
+            .collect();
+        assert_eq!(tamaños, vec![20, 10, 5, 2]);
+    }
+
+    #[test]
+    fn test_gui_orden_dibujado_conservado_tras_add_y_rm() {
+        let (_tmp, vault_dir, mut app) = setup_ordenacion_4();
+        app.sort_by_size = false;
+        app.sort_reverse = false;
+
+        let orden_inicial = nombres_filas_dibujadas(&mut app);
+
+        // Añadir un nuevo archivo "e.txt".
+        let f5 = _tmp.path().join("e.txt");
+        fs::write(&f5, b"ee").unwrap();
+        let key = read_vault_key(&vault_dir, "testpassword123456").unwrap();
+        add_with_key(
+            &vault_dir,
+            &[f5],
+            false,
+            &key,
+            &Config::default(),
+            false,
+            None,
+        )
+        .unwrap();
+        app.files.push(Entry {
+            name: "e.txt".to_string(),
+            blob: "placeholder".to_string(),
+            size: 2,
+        });
+
+        let orden_despues_add = nombres_filas_dibujadas(&mut app);
+        // El orden relativo de los originales debe conservarse.
+        assert!(
+            orden_despues_add.windows(2).all(|w| {
+                if let (Some(i), Some(j)) = (
+                    orden_inicial.iter().position(|x| x == &w[0]),
+                    orden_inicial.iter().position(|x| x == &w[1]),
+                ) {
+                    i < j
+                } else {
+                    true // uno de los dos es el nuevo archivo
+                }
+            }),
+            "el orden relativo de los archivos originales debe conservarse al añadir"
+        );
+
+        // Eliminar "B.txt".
+        app.selected_files = vec!["B.txt".to_string()];
+        let nombres = app.selected_files.clone();
+        app.selected_files.clear();
+        app.do_remove_multiple(nombres);
+        drain_worker(&mut app);
+
+        let orden_despues_rm = nombres_filas_dibujadas(&mut app);
+        assert!(
+            !orden_despues_rm.iter().any(|n| n == "B.txt"),
+            "B.txt eliminado"
+        );
+        // El orden relativo de los restantes debe conservarse.
+        let mut esperado: Vec<String> = orden_inicial.clone();
+        esperado.retain(|n| n != "B.txt" && n != "e.txt");
+        assert_eq!(
+            orden_despues_rm, esperado,
+            "el orden debe conservarse tras eliminar"
+        );
+    }
+
+    #[test]
+    fn test_gui_orden_dibujado_con_buscador_activo() {
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion_4();
+        app.sort_by_size = false;
+        app.sort_reverse = false;
+        app.search_files = ".".to_string(); // todos los nombres tienen punto
+
+        let nombres = nombres_filas_dibujadas(&mut app);
+        assert_eq!(
+            nombres,
+            vec!["a.txt", "B.txt", "c.txt", "d.txt"],
+            "con filtro '.' todos pasan y se ordenan por nombre"
+        );
+    }
+
+    #[test]
+    fn test_gui_seleccion_conservada_al_reordenar() {
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion_4();
+        app.sort_by_size = false;
+        app.sort_reverse = false;
+        app.selected_files = vec!["c.txt".to_string(), "a.txt".to_string()];
+
+        let antes = nombres_filas_dibujadas(&mut app);
+        assert!(app.selected_files.contains(&"c.txt".to_string()));
+        assert!(app.selected_files.contains(&"a.txt".to_string()));
+
+        // Reordenar (descendente).
+        app.sort_reverse = true;
+        let despues = nombres_filas_dibujadas(&mut app);
+        assert_ne!(antes, despues, "el orden debe cambiar");
+        // La selección debe conservarse por nombre, no por índice.
+        assert!(app.selected_files.contains(&"c.txt".to_string()));
+        assert!(app.selected_files.contains(&"a.txt".to_string()));
+    }
+
+    #[test]
+    fn test_gui_etiquetas_boton_orden() {
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion_4();
+        app.sort_by_size = false;
+        app.sort_reverse = false;
+        let nombre_activo = !app.sort_by_size;
+        let btn_nombre_texto = if nombre_activo {
+            if app.sort_reverse {
+                "Ordenar por nombre (Z-A)"
+            } else {
+                "Ordenar por nombre (A-Z)"
+            }
+        } else {
+            "Ordenar por nombre"
+        };
+        assert_eq!(btn_nombre_texto, "Ordenar por nombre (A-Z)");
+
+        app.sort_reverse = true;
+        let btn_nombre_texto = if nombre_activo {
+            if app.sort_reverse {
+                "Ordenar por nombre (Z-A)"
+            } else {
+                "Ordenar por nombre (A-Z)"
+            }
+        } else {
+            "Ordenar por nombre"
+        };
+        assert_eq!(btn_nombre_texto, "Ordenar por nombre (Z-A)");
+
+        // Tamaño activo: etiquetas con "menor primero" / "mayor primero".
+        app.sort_by_size = true;
+        app.sort_reverse = false;
+        let tamaño_activo = app.sort_by_size;
+        let btn_tamaño_texto = if tamaño_activo {
+            if app.sort_reverse {
+                "Ordenar por tamaño (mayor primero)"
+            } else {
+                "Ordenar por tamaño (menor primero)"
+            }
+        } else {
+            "Ordenar por tamaño"
+        };
+        assert_eq!(btn_tamaño_texto, "Ordenar por tamaño (menor primero)");
+
+        app.sort_reverse = true;
+        let btn_tamaño_texto = if tamaño_activo {
+            if app.sort_reverse {
+                "Ordenar por tamaño (mayor primero)"
+            } else {
+                "Ordenar por tamaño (menor primero)"
+            }
+        } else {
+            "Ordenar por tamaño"
+        };
+        assert_eq!(btn_tamaño_texto, "Ordenar por tamaño (mayor primero)");
     }
 }

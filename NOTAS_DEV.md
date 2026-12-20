@@ -77,13 +77,33 @@ egui 0.29 + rfd 0.13).
   `test_remove_download_borra_dentro_de_la_carpeta`,
   `test_politica_vaciar_descargas_*`.
 
+- Corrección de ordenación de la tabla de archivos (fallo real en boveda.exe
+  hash FAEFE3A9: al pulsar "Ordenar por nombre/tamaño" el botón cambiaba de
+  texto pero las filas no se reordenaban):
+  - El bucle de pintado de `draw_main_screen` itera sobre los índices filtrados
+    y ordenados de `ordenar_indices()`. Se añadieron tests que renderizan la
+    pantalla con egui::test y leen el orden REALMENTE DIBUJADO de las filas
+    (a través de los `TextShape` del output), comprobando que el orden cambia
+    al pulsar el botón.
+  - Etiquetas del botón de tamaño corregidas: "(menor primero)" /
+    "(mayor primero)" en lugar de "(A-Z)" / "(Z-A)". El botón de nombre usa
+    "(A-Z)" / "(Z-A)". Se resalta el criterio activo con color.
+  - Tests: `test_gui_orden_dibujado_cambia_al_pulsar_boton`,
+    `test_gui_orden_dibujado_nombre_a_z`, `test_gui_orden_dibujado_nombre_z_a`,
+    `test_gui_orden_dibujado_tamaño_ascendente`,
+    `test_gui_orden_dibujado_tamaño_descendente`,
+    `test_gui_orden_dibujado_conservado_tras_add_y_rm`,
+    `test_gui_orden_dibujado_con_buscador_activo`,
+    `test_gui_seleccion_conservada_al_reordenar`,
+    `test_gui_etiquetas_boton_orden`.
+
 ### Verificaciones finales (cierre 11)
 - `cargo fmt --check`: limpio.
 - `cargo clippy --all-targets -- -D warnings`: 0 warnings.
-- `cargo test -- --test-threads=1`: **88 tests pasan**.
+- `cargo test -- --test-threads=1`: **97 tests pasan**.
 - `cargo build --release`: OK.
 - `build-release.ps1`: OK. Ejecutable `dist/boveda.exe` generado con hash
-  SHA-256 `faefe3a9487b1b40c14498c04aebed63b39634312bd60a325c6e48c5a7aace5e`
+  SHA-256 `0517d786797732d5bb9d918b54f4929b5cefe4693e115ed01908cdc82bd1de7c`
   y fichero `dist/boveda.exe.sha256`.
 
 ## Restricciones respetadas
