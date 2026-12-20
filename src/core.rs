@@ -1076,7 +1076,10 @@ pub(crate) fn cmd_add(
     let pass = get_password()?;
     let key = read_vault_key(dir, &pass)?;
     if let Err(e) = set_hidden(dir) {
-        print_warning(config, &format!("No se pudo ocultar la carpeta de la bóveda: {e}"));
+        print_warning(
+            config,
+            &format!("No se pudo ocultar la carpeta de la bóveda: {e}"),
+        );
     }
     let files = collect_files(paths, recursive)?;
     if files.is_empty() {
@@ -1433,7 +1436,10 @@ pub(crate) fn cmd_passwd(dir: &Path, config: &Config, dry_run: bool) -> Result<(
     let new = ask_new_password()?;
     passwd_with_password(dir, &old, &new, config, dry_run)?;
     if let Err(e) = set_hidden(dir) {
-        print_warning(config, &format!("No se pudo ocultar la carpeta de la bóveda: {e}"));
+        print_warning(
+            config,
+            &format!("No se pudo ocultar la carpeta de la bóveda: {e}"),
+        );
     }
 
     // Limpiar la contraseña recordada para que la siguiente operación use la nueva

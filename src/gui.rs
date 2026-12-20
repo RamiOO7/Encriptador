@@ -14,9 +14,9 @@ use crate::paths::{downloads_boveda_dir, ensure_blocked_files_file, vault_dir_fr
 use anyhow::{bail, Result};
 use eframe::egui;
 use image::GenericImageView;
-use std::fs;
 use indicatif::HumanBytes;
 use rfd::FileDialog;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{
@@ -798,9 +798,7 @@ impl BovedaApp {
                     .inner_margin(24.0)
                     .show(ui, |ui| {
                         ui.set_width(420.0);
-                        ui.heading(
-                            egui::RichText::new("Confirmar bloqueo").color(COLOR_PRIMARIO),
-                        );
+                        ui.heading(egui::RichText::new("Confirmar bloqueo").color(COLOR_PRIMARIO));
                         ui.add_space(8.0);
                         ui.label(
                             egui::RichText::new(format!(
@@ -974,9 +972,7 @@ impl BovedaApp {
                     .inner_margin(24.0)
                     .show(ui, |ui| {
                         ui.set_width(420.0);
-                        ui.heading(
-                            egui::RichText::new("Eliminar descarga").color(COLOR_PRIMARIO),
-                        );
+                        ui.heading(egui::RichText::new("Eliminar descarga").color(COLOR_PRIMARIO));
                         ui.add_space(8.0);
                         ui.label(
                             egui::RichText::new(format!("¿Eliminar la descarga \"{nombre}\"?"))

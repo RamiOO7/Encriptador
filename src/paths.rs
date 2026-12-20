@@ -75,7 +75,11 @@ pub(crate) fn ensure_blocked_files_file_from(exe_dir: Option<&Path>) -> Result<(
     if path.exists() {
         if let Ok(bytes) = fs::read(&path) {
             let existe_bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
-            let cuerpo = if existe_bom { &bytes[3..] } else { &bytes as &[u8] };
+            let cuerpo = if existe_bom {
+                &bytes[3..]
+            } else {
+                &bytes as &[u8]
+            };
             if let Ok(texto_existente) = std::str::from_utf8(cuerpo) {
                 if texto_existente == contenido_esperado {
                     return Ok(()); // Ya tiene el contenido exacto.
@@ -194,7 +198,10 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(10));
         ensure_blocked_files_file_from(Some(tmp.path())).unwrap();
         let despues = fs::metadata(&path).unwrap().modified().unwrap();
-        assert!(despues > antes, "se debe reescribir si el contenido difiere");
+        assert!(
+            despues > antes,
+            "se debe reescribir si el contenido difiere"
+        );
         let bytes = fs::read(&path).unwrap();
         assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]), "debe tener BOM");
         assert_eq!(
