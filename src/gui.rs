@@ -14,6 +14,7 @@ use crate::paths::{downloads_boveda_dir, ensure_blocked_files_file, vault_dir_fr
 use anyhow::{bail, Result};
 use eframe::egui;
 use image::GenericImageView;
+use std::fs;
 use indicatif::HumanBytes;
 use rfd::FileDialog;
 use std::path::PathBuf;
@@ -328,7 +329,7 @@ impl BovedaApp {
 
             // Badge decorativo superior
             ui.label(
-                egui::RichText::new("🔒 BÓVEDA CIFRADA")
+                egui::RichText::new("BÓVEDA CIFRADA")
                     .color(COLOR_PRIMARIO)
                     .strong()
                     .small(),
@@ -351,7 +352,7 @@ impl BovedaApp {
                     ui.set_width(400.0);
                     ui.vertical_centered(|ui| {
                         ui.heading(
-                            egui::RichText::new("🔐 Bóveda Cifrada")
+                            egui::RichText::new("Bóveda Cifrada")
                                 .color(COLOR_PRIMARIO)
                                 .strong(),
                         );
@@ -365,7 +366,7 @@ impl BovedaApp {
 
                         // Botón crear bóveda (primario, más llamativo)
                         let btn_crear = egui::Button::new(
-                            egui::RichText::new("✨ Crear bóveda nueva")
+                            egui::RichText::new("Crear bóveda nueva")
                                 .color(egui::Color32::WHITE)
                                 .strong(),
                         )
@@ -381,7 +382,7 @@ impl BovedaApp {
 
                         // Botón abrir bóveda (secundario,Outline)
                         let btn_abrir = egui::Button::new(
-                            egui::RichText::new("🔓 Abrir bóveda existente")
+                            egui::RichText::new("Abrir bóveda existente")
                                 .color(COLOR_PRIMARIO)
                                 .strong(),
                         )
@@ -437,7 +438,7 @@ impl BovedaApp {
                         ui.add_space(22.0);
                         ui.label(
                             egui::RichText::new(format!(
-                                "📁 Carpeta de datos: {}",
+                                "Carpeta de datos: {}",
                                 self.vault_path
                                     .file_name()
                                     .unwrap_or_default()
@@ -612,6 +613,8 @@ impl BovedaApp {
         thread::spawn(move || {
             let result = (move || -> Result<String> {
                 init_with_password(&vault_path, &password, &config, false)?;
+                // Carpeta de descargas de la bóveda junto al ejecutable.
+                fs::create_dir_all(downloads_boveda_dir())?;
                 Ok(format!(
                     "Bóveda creada en {}",
                     vault_path.file_name().unwrap_or_default().to_string_lossy()
@@ -661,6 +664,8 @@ impl BovedaApp {
             }
         };
         self.vault_key = Some(key);
+        // Carpeta de descargas de la bóveda junto al ejecutable.
+        let _ = fs::create_dir_all(downloads_boveda_dir());
         self.clear_password_fields();
         self.failed_attempts = 0;
         self.locked_until = None;
@@ -794,7 +799,7 @@ impl BovedaApp {
                     .show(ui, |ui| {
                         ui.set_width(420.0);
                         ui.heading(
-                            egui::RichText::new("⚠ Confirmar bloqueo").color(COLOR_PRIMARIO),
+                            egui::RichText::new("Confirmar bloqueo").color(COLOR_PRIMARIO),
                         );
                         ui.add_space(8.0);
                         ui.label(
@@ -888,7 +893,7 @@ impl BovedaApp {
                     .show(ui, |ui| {
                         ui.set_width(420.0);
                         ui.heading(
-                            egui::RichText::new("⚠ Eliminar archivo(s)").color(COLOR_PRIMARIO),
+                            egui::RichText::new("Eliminar archivo(s)").color(COLOR_PRIMARIO),
                         );
                         ui.add_space(8.0);
                         ui.label(
@@ -970,7 +975,7 @@ impl BovedaApp {
                     .show(ui, |ui| {
                         ui.set_width(420.0);
                         ui.heading(
-                            egui::RichText::new("⚠ Eliminar descarga").color(COLOR_PRIMARIO),
+                            egui::RichText::new("Eliminar descarga").color(COLOR_PRIMARIO),
                         );
                         ui.add_space(8.0);
                         ui.label(
@@ -1041,7 +1046,7 @@ impl BovedaApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let btn_bloquear = egui::Button::new(
-                        egui::RichText::new("🔐 Bloquear")
+                        egui::RichText::new("Bloquear")
                             .color(egui::Color32::WHITE)
                             .strong(),
                     )
@@ -1117,13 +1122,13 @@ impl BovedaApp {
                 ui.add(btn).clicked()
             };
 
-            if style_btn(ui, "✨ Añadir archivos", COLOR_PRIMARIO) {
+            if style_btn(ui, "Añadir archivos", COLOR_PRIMARIO) {
                 if let Some(path) = FileDialog::new().pick_file() {
                     self.new_file_path = Some(path);
                     self.do_add_file();
                 }
             }
-            if style_btn(ui, "📁 Añadir carpeta", COLOR_PRIMARIO) {
+            if style_btn(ui, "Añadir carpeta", COLOR_PRIMARIO) {
                 if let Some(path) = FileDialog::new().pick_folder() {
                     self.new_file_path = Some(path);
                     self.do_add_folder();
@@ -1140,7 +1145,7 @@ impl BovedaApp {
                     }
                 }
             }
-            if style_btn(ui, "📥 Extraer a Descargas_Boveda", COLOR_PRIMARIO) {
+            if style_btn(ui, "Extraer a Descargas_Boveda", COLOR_PRIMARIO) {
                 if self.selected_files.is_empty() {
                     self.set_status("Selecciona uno o más archivos de la lista", true);
                 } else {
@@ -1151,7 +1156,7 @@ impl BovedaApp {
                     }
                 }
             }
-            if style_btn(ui, "🗑 Eliminar seleccionado(s)", COLOR_ERROR) {
+            if style_btn(ui, "Eliminar seleccionado(s)", COLOR_ERROR) {
                 if self.selected_files.is_empty() {
                     self.set_status("Selecciona uno o más archivos de la lista", true);
                 } else {
@@ -1159,20 +1164,20 @@ impl BovedaApp {
                     self.selected_files.clear();
                 }
             }
-            if style_btn(ui, "🔐 Cambiar contraseña", COLOR_PRIMARIO) {
+            if style_btn(ui, "Cambiar contraseña", COLOR_PRIMARIO) {
                 self.do_change_password();
             }
-            if style_btn(ui, "🔍 Verificar integridad", COLOR_PRIMARIO) {
+            if style_btn(ui, "Verificar integridad", COLOR_PRIMARIO) {
                 self.do_verify();
             }
             if style_btn(ui, "🔄 Actualizar lista", COLOR_PRIMARIO) {
                 self.reload_files();
             }
-            if style_btn(ui, "📥 Descargas", COLOR_PRIMARIO) {
+            if style_btn(ui, "Descargas", COLOR_PRIMARIO) {
                 self.screen = Screen::Downloads;
                 self.reload_downloads();
             }
-            if style_btn(ui, "⚙ Configuración", COLOR_PRIMARIO) {
+            if style_btn(ui, "Configuración", COLOR_PRIMARIO) {
                 self.screen = Screen::Settings;
                 self.clear_status();
             }
@@ -1720,7 +1725,7 @@ impl BovedaApp {
                 })
                 .show(ui, |ui| {
                     ui.heading(
-                        egui::RichText::new("📥 Descargas de la bóveda")
+                        egui::RichText::new("Descargas de la bóveda")
                             .color(COLOR_PRIMARIO)
                             .strong(),
                     );
@@ -1746,24 +1751,24 @@ impl BovedaApp {
                         if style_btn(ui, "🔄 Actualizar", COLOR_PRIMARIO) {
                             self.reload_downloads();
                         }
-                        if style_btn(ui, "🗑 Vaciar carpeta", COLOR_ERROR) {
+                        if style_btn(ui, "Vaciar carpeta", COLOR_ERROR) {
                             self.vaciar_descargas_ahora();
                             self.reload_downloads();
                         }
                         if style_btn(ui, "⬇ Abrir seleccionado", COLOR_PRIMARIO) {
                             self.do_open_download();
                         }
-                        if style_btn(ui, "📂 Mostrar en carpeta", COLOR_PRIMARIO) {
+                        if style_btn(ui, "Mostrar en carpeta", COLOR_PRIMARIO) {
                             self.do_show_in_download();
                         }
-                        if style_btn(ui, "📁 Abrir carpeta Descargas_Boveda", COLOR_PRIMARIO) {
+                        if style_btn(ui, "Abrir carpeta Descargas_Boveda", COLOR_PRIMARIO) {
                             if let Err(e) = open_file(&downloads_boveda_dir()) {
                                 self.set_status(&format!("No se pudo abrir la carpeta: {e}"), true);
                             } else {
                                 self.set_status("Carpeta Descargas_Boveda abierta.", false);
                             }
                         }
-                        if style_btn(ui, "🗑 Eliminar descarga", COLOR_ERROR) {
+                        if style_btn(ui, "Eliminar descarga", COLOR_ERROR) {
                             if let Some(rel) = &self.selected_download {
                                 self.pending_remove_download = Some(rel.clone());
                             }
@@ -2045,7 +2050,7 @@ impl BovedaApp {
                     ui.set_width(400.0);
                     ui.vertical_centered(|ui| {
                         ui.heading(
-                            egui::RichText::new("⚙ Ajustes")
+                            egui::RichText::new("Ajustes")
                                 .color(COLOR_PRIMARIO)
                                 .strong(),
                         );
