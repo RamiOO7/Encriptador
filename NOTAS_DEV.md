@@ -110,3 +110,26 @@ D. Cierre
 - 9f7c252 TANDA 5: open_file con ShellExecuteW y confirmación para extensiones peligrosas
 - 00edce4 TANDA 5: copias .bak antes de reescribir index.enc/vault.meta y comando backup
 - 3d1ad2d TANDA 5: configuracion portable junto al .exe (no %APPDATA%)
+
+## Sesión actual (corrección de rumbo tras revert bfea656)
+
+- Punto 5: `rm_prefix_with_key` para borrar por prefijo de carpeta y
+  `collect_files` ahora preserva `carpeta/a.txt`; 3 tests de integración
+  de eliminación (un archivo, varios, carpeta por prefijo) que verifican
+  `verify` y ausencia de blobs huérfanos. `test_add_directory_recursive`
+  ajustado a rutas con carpeta.
+- Punto 6: `set_hidden` pasado a `pub(crate)` en `src/paths.rs` y llamado
+  en `init_with_password`, `cmd_add` y `cmd_passwd` (aviso por warning si
+  falla) para ocultar la carpeta de la bóveda.
+- Punto 7: `Descargas_Boveda` se crea junto al `.exe` al crear la bóveda
+  (worker de `init_with_password`) y al desbloquear (`try_unlock_sync`).
+- Punto 8: `ARCHIVOS_BLOQUEADOS.txt` con texto exacto
+  "Archivos bloqueados. Abre boveda.exe e inicia sesión con tu contraseña
+  para ver o extraer tus archivos.", escrito en UTF-8 con BOM, y reescrito
+  al arrancar si el contenido difiere. Tests de contenido exacto, BOM y
+  reescritura si difiere.
+- Punto 9: emojis 🔒🔐🔓📁⚠📥🗑✨⚙🔍📂 sustituidos por texto claro en
+  `src/gui.rs`. No quedan emojis en la interfaz.
+
+No se modificó el cifrado ni el formato de `vault.meta`/blobs. No se hizo
+`git push`. No se tocó `context-graph-memory/`.
