@@ -80,10 +80,10 @@ egui 0.29 + rfd 0.13).
 ### Verificaciones finales (cierre 11)
 - `cargo fmt --check`: limpio.
 - `cargo clippy --all-targets -- -D warnings`: 0 warnings.
-- `cargo test -- --test-threads=1`: **78 tests pasan**.
+- `cargo test -- --test-threads=1`: **88 tests pasan**.
 - `cargo build --release`: OK.
 - `build-release.ps1`: OK. Ejecutable `dist/boveda.exe` generado con hash
-  SHA-256 `08261A663779BA5115D2D6DB32F065C880A29CA27D2AC33D43F5E4F20005C7EA`
+  SHA-256 `faefe3a9487b1b40c14498c04aebed63b39634312bd60a325c6e48c5a7aace5e`
   y fichero `dist/boveda.exe.sha256`.
 
 ## Restricciones respetadas
