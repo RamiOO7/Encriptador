@@ -2704,6 +2704,52 @@ mod gui_tests {
         panic!("drain_worker timed out waiting for worker message");
     }
 
+    /// Crea una bóveda temporal con dos archivos y devuelve la App en estado
+    /// Main (bóveda desbloqueada), lista para simular interacciones de GUI.
+    #[allow(clippy::field_reassign_with_default)]
+    fn setup_test_vault_and_app() -> (TempDir, PathBuf, BovedaApp) {
+        let tmp = TempDir::new().unwrap();
+        let vault_dir = tmp.path().join("boveda_datos");
+
+        init_with_password(&vault_dir, "testpassword123456", &Config::default(), false).unwrap();
+
+        let f1 = tmp.path().join("file1.txt");
+        std::fs::write(&f1, b"contenido archivo 1").unwrap();
+        let f2 = tmp.path().join("file2.txt");
+        std::fs::write(&f2, b"contenido archivo 2").unwrap();
+
+        let key = read_vault_key(&vault_dir, "testpassword123456").unwrap();
+        add_with_key(
+            &vault_dir,
+            &[f1, f2],
+            false,
+            &key,
+            &Config::default(),
+            false,
+            None,
+        )
+        .unwrap();
+
+        let vault = Vault::open_with_key(&vault_dir, &key).unwrap();
+        let entries = vault.index.entries.clone();
+
+        let mut app = BovedaApp::default();
+        app.screen = Screen::Main;
+        app.vault_path = vault_dir.clone();
+        app.vault_key = Some(key);
+        app.files = entries;
+
+        (tmp, vault_dir, app)
+    }
+
+    /// Rellena los buffers de cambio de contraseña y pulsa el botón.
+    fn fill_and_submit_change(app: &mut BovedaApp, old: &str, new: &str, confirm: &str) {
+        app.change_old_buffer = Zeroizing::new(old.to_string());
+        app.change_new_buffer = Zeroizing::new(new.to_string());
+        app.change_new_confirm_buffer = Zeroizing::new(confirm.to_string());
+        app.submit_change_password();
+    }
+
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     // Ordenación: tests que comprueban el ORDEN DIBUJADO de las filas de la tabla
     // con datos REALES y simulación de clic en el botón vía RawInput.
@@ -3128,5 +3174,475 @@ mod gui_tests {
             "Ordenar por tamaño"
         };
         assert_eq!(btn_tamaño_texto, "Ordenar por tamaño (mayor primero)");
+    }
+    #[test]
+    fn test_gui_modal_se_dibuja_sin_panic() {
+        let (_tmp, _vault_dir, mut app) = setup_test_vault_and_app();
+
+        // Simular clic en "Eliminar seleccionado(s)": se establece pending_remove
+        app.selected_files = vec!["file1.txt".to_string()];
+        app.pending_remove = Some(app.selected_files.clone());
+        app.selected_files.clear();
+
+        assert!(app.pending_remove.is_some());
+        assert!(app.selected_files.is_empty());
+
+        // Dibujar el modal de confirmación con egui::Context::run (sin clic,
+        // solo verificamos que se renderiza sin panic y que pending_remove no se
+        // autoconsume).
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.draw_confirmar_eliminacion_modal(ctx);
+        });
+
+        // Sin clic en "Sí, eliminar", pending_remove sigue ahí.
+        assert!(
+            app.pending_remove.is_some(),
+            "el modal no debería autoconsumirse sin clic"
+        );
+    }
+
+    #[test]
+    fn test_gui_eliminar_un_archivo() {
+        let (_tmp, vault_dir, mut app) = setup_test_vault_and_app();
+
+        assert_eq!(app.files.len(), 2);
+        assert!(app.files.iter().any(|e| e.name == "file1.txt"));
+
+        // Simular selección y clic en "Eliminar seleccionado(s)"
+        app.selected_files = vec!["file1.txt".to_string()];
+        app.pending_remove = Some(app.selected_files.clone());
+        app.selected_files.clear();
+
+        // Simular clic en "Sí, eliminar" del modal (función que usa el botón)
+        let nombres = app.pending_remove.take().unwrap();
+        app.do_remove_multiple(nombres);
+
+        drain_worker(&mut app);
+
+        // Verificar que el archivo desapareció de la lista y de la bóveda
+        assert!(
+            !app.files.iter().any(|e| e.name == "file1.txt"),
+            "file1.txt debería haberse eliminado de la lista"
+        );
+        assert_eq!(app.files.len(), 1);
+        assert_eq!(app.files[0].name, "file2.txt");
+
+        let key = read_vault_key(&vault_dir, "testpassword123456").unwrap();
+        let vault = Vault::open_with_key(&vault_dir, &key).unwrap();
+        assert_eq!(vault.index.entries.len(), 1);
+        assert!(!vault.index.entries.iter().any(|e| e.name == "file1.txt"));
+    }
+
+    #[test]
+    fn test_gui_eliminar_varios_archivos() {
+        let (_tmp, vault_dir, mut app) = setup_test_vault_and_app();
+
+        app.selected_files = vec!["file1.txt".to_string(), "file2.txt".to_string()];
+        app.pending_remove = Some(app.selected_files.clone());
+        app.selected_files.clear();
+
+        let nombres = app.pending_remove.take().unwrap();
+        app.do_remove_multiple(nombres);
+
+        drain_worker(&mut app);
+
+        assert!(
+            app.files.is_empty(),
+            "todos los archivos deberían haberse eliminado"
+        );
+
+        let key = read_vault_key(&vault_dir, "testpassword123456").unwrap();
+        let vault = Vault::open_with_key(&vault_dir, &key).unwrap();
+        assert_eq!(vault.index.entries.len(), 0);
+    }
+
+    #[test]
+    fn test_gui_eliminar_con_lista_vacia_no_borra_nada() {
+        let (_tmp, _vault_dir, mut app) = setup_test_vault_and_app();
+
+        // Sin selección: pending_remove sería una lista vacía
+        app.selected_files = vec![];
+        app.pending_remove = Some(app.selected_files.clone());
+        app.selected_files.clear();
+
+        let nombres = app.pending_remove.take().unwrap();
+        assert!(nombres.is_empty());
+        app.do_remove_multiple(nombres);
+
+        drain_worker(&mut app);
+
+        // No debería haber cambiado nada
+        assert_eq!(app.files.len(), 2);
+    }
+
+    #[test]
+    fn test_gui_cambiar_contrasena_correcto() {
+        let (_tmp, vault_dir, mut app) = setup_test_vault_and_app();
+        app.screen = Screen::ChangePassword;
+
+        // CAUSA DEL FALLO: submit_change_password lee change_old_password /
+        // change_new_password (siempre vacíos) en lugar de los *_buffer donde
+        // el usuario escribe. Por eso siempre rechaza con "demasiado corta".
+        fill_and_submit_change(
+            &mut app,
+            "testpassword123456",
+            "nuevapassword123456",
+            "nuevapassword123456",
+        );
+        drain_worker(&mut app);
+
+        // Con el bug, este assert falla: el status es error, no éxito.
+        assert!(
+            !app.status_is_error,
+            "cambio correcto falló: {}",
+            app.status_message
+        );
+        assert_eq!(app.status_message, "Contraseña cambiada correctamente.");
+
+        // La nueva contraseña abre la bóveda, la antigua ya no.
+        // (Scope para soltar el .lock antes de get_with_key.)
+        {
+            let v_nueva = Vault::open_with_password(&vault_dir, "nuevapassword123456");
+            assert!(v_nueva.is_ok(), "la nueva contraseña debe abrir la bóveda");
+        }
+        {
+            let v_vieja = Vault::open_with_password(&vault_dir, "testpassword123456");
+            assert!(v_vieja.is_err(), "la contraseña antigua ya no debe abrir");
+        }
+
+        // Los archivos siguen extrayéndose con la nueva clave.
+        let key = read_vault_key(&vault_dir, "nuevapassword123456").unwrap();
+        let out = _tmp.path().join("out");
+        let res = get_with_key(
+            &vault_dir,
+            "file1.txt",
+            &out,
+            false,
+            &key,
+            &Config::default(),
+            false,
+            None,
+        );
+        match &res {
+            Ok(()) => {}
+            Err(e) => panic!("get_with_key falló: {e}"),
+        }
+        assert!(res.is_ok(), "se debe poder extraer tras cambiar contraseña");
+        assert_eq!(
+            fs::read(out.join("file1.txt")).unwrap(),
+            b"contenido archivo 1"
+        );
+    }
+
+    #[test]
+    fn test_gui_cambiar_contrasena_actual_erronea() {
+        let (_tmp, _vault_dir, mut app) = setup_test_vault_and_app();
+        app.screen = Screen::ChangePassword;
+
+        fill_and_submit_change(
+            &mut app,
+            "contraseñaerrónea123",
+            "nuevapass1234",
+            "nuevapass1234",
+        );
+        drain_worker(&mut app);
+
+        assert!(
+            app.status_is_error,
+            "debe reportar error de contraseña actual"
+        );
+        assert!(
+            app.status_message.contains("incorrecta") || app.status_message.contains("actual"),
+            "mensaje de error inesperado: {}",
+            app.status_message
+        );
+    }
+
+    #[test]
+    fn test_gui_cambiar_contrasena_confirmacion_distinta() {
+        let (_tmp, _vault_dir, mut app) = setup_test_vault_and_app();
+        app.screen = Screen::ChangePassword;
+
+        fill_and_submit_change(
+            &mut app,
+            "testpassword123456",
+            "nuevapassword123456",
+            "otradistinta1234",
+        );
+        // No hay hilo (retorna antes), no hace falta drain_worker.
+        assert!(app.status_is_error, "debe reportar que no coinciden");
+        assert!(
+            app.status_message.contains("no coinciden"),
+            "mensaje inesperado: {}",
+            app.status_message
+        );
+    }
+
+    #[test]
+    fn test_gui_cambiar_contrasena_nueva_corta() {
+        let (_tmp, _vault_dir, mut app) = setup_test_vault_and_app();
+        app.screen = Screen::ChangePassword;
+
+        fill_and_submit_change(&mut app, "testpassword123456", "abc", "abc");
+        assert!(app.status_is_error, "debe reportar contraseña corta");
+        assert!(
+            app.status_message.contains("demasiado corta"),
+            "mensaje inesperado: {}",
+            app.status_message
+        );
+    }
+
+    #[test]
+    fn test_gui_ordenar_por_nombre_a_z() {
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion();
+        app.sort_by_size = false;
+        app.sort_reverse = false;
+
+        let orden = app.ordenar_indices();
+        let nombres: Vec<&str> = orden.iter().map(|i| app.files[*i].name.as_str()).collect();
+        // Case-insensitive: "a.txt" < "B.txt" < "c.txt".
+        assert_eq!(nombres, vec!["a.txt", "B.txt", "c.txt"]);
+    }
+
+    #[test]
+    fn test_gui_ordenar_por_nombre_dos_veces_invierte() {
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion();
+        app.sort_by_size = false;
+        app.sort_reverse = false;
+        let primera = app.ordenar_indices();
+
+        // Pulsar "Ordenar por nombre" dos veces debe invertir (Z-A).
+        app.sort_by_size = false;
+        app.sort_reverse = true;
+        let segunda = app.ordenar_indices();
+
+        assert_ne!(primera, segunda, "pulsar dos veces debe invertir el orden");
+        let prim_nombres: Vec<&str> = primera
+            .iter()
+            .map(|i| app.files[*i].name.as_str())
+            .collect();
+        let seg_nombres: Vec<&str> = segunda
+            .iter()
+            .map(|i| app.files[*i].name.as_str())
+            .collect();
+        assert_eq!(prim_nombres, vec!["a.txt", "B.txt", "c.txt"]);
+        assert_eq!(seg_nombres, vec!["c.txt", "B.txt", "a.txt"]);
+    }
+
+    #[test]
+    fn test_gui_ordenar_por_tamaño() {
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion();
+        app.sort_by_size = true;
+        app.sort_reverse = false;
+
+        let orden = app.ordenar_indices();
+        let tamaños: Vec<u64> = orden.iter().map(|i| app.files[*i].size).collect();
+        // B.txt=2, a.txt=10, c.txt=20.
+        assert_eq!(tamaños, vec![2, 10, 20]);
+    }
+
+    #[test]
+    fn test_gui_ordenar_por_tamaño_dos_veces_invierte() {
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion();
+        app.sort_by_size = true;
+        app.sort_reverse = false;
+        let primera = app.ordenar_indices();
+
+        app.sort_by_size = true;
+        app.sort_reverse = true;
+        let segunda = app.ordenar_indices();
+
+        assert_ne!(primera, segunda, "pulsar dos veces debe invertir el orden");
+        let prim_tam: Vec<u64> = primera.iter().map(|i| app.files[*i].size).collect();
+        let seg_tam: Vec<u64> = segunda.iter().map(|i| app.files[*i].size).collect();
+        assert_eq!(prim_tam, vec![2, 10, 20]);
+        assert_eq!(seg_tam, vec![20, 10, 2]);
+    }
+
+    #[test]
+    fn test_gui_rate_limite_bloquea_tras_fallos() {
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion();
+        app.screen = Screen::Unlock;
+
+        let clave_correcta = "testpassword123456";
+
+        // 7 fallos consecutivos: el retraso llega a 60 s (tope).
+        for _ in 0..7 {
+            app.password = Zeroizing::new("contraseña incorrecta".to_string());
+            app.try_unlock_sync().unwrap_err();
+        }
+        assert!(
+            app.locked_until.is_some(),
+            "debería haber bloqueo tras 7 fallos"
+        );
+        assert_eq!(app.failed_attempts, 7);
+
+        // El retraso tras 7 fallos debe ser el tope de 60 s.
+        let ahora = Instant::now();
+        let restante = app.locked_until.unwrap().saturating_duration_since(ahora);
+        assert!(
+            restante >= Duration::from_secs(59),
+            "retraso tras 7 fallos debe ser cerca de 60 s, fue {restante:?}"
+        );
+
+        // Intento durante el bloqueo (incluso con la clave correcta): se
+        // rechaza por rate limiting sin probar la contraseña y cuenta como
+        // otro fallo, extendiendo el bloqueo.
+        app.password = Zeroizing::new(clave_correcta.to_string());
+        let err = app.try_unlock_sync().unwrap_err();
+        assert!(
+            err.to_string().contains("Demasiados intentos fallidos"),
+            "esperado rate limiting, obtuve: {}",
+            err
+        );
+        assert_eq!(app.failed_attempts, 8);
+
+        // Reiniciar estado para probar la ruta de acierto tras expiración
+        // de un bloqueo corto (3 fallos => 4 s).
+        app.failed_attempts = 0;
+        app.locked_until = None;
+        for _ in 0..3 {
+            app.password = Zeroizing::new("contraseña incorrecta".to_string());
+            app.try_unlock_sync().unwrap_err();
+        }
+        assert_eq!(app.failed_attempts, 3);
+        let corto = app
+            .locked_until
+            .unwrap()
+            .saturating_duration_since(Instant::now());
+        assert!(corto >= Duration::from_secs(3));
+
+        // Esperar expiración del bloqueo corto y entonces el acierto limpia
+        // todo: contador a 0 y sin bloqueo.
+        std::thread::sleep(corto + Duration::from_secs(1));
+        app.password = Zeroizing::new(clave_correcta.to_string());
+        app.try_unlock_sync().unwrap();
+        assert_eq!(app.failed_attempts, 0);
+        assert!(app.locked_until.is_none());
+    }
+
+    #[test]
+    fn test_gui_bloquear_no_deja_clave_ni_contrasena_ni_lista() {
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion();
+        app.screen = Screen::Main;
+        app.password = Zeroizing::new("testpassword123456".to_string());
+        app.password_confirm = Zeroizing::new("testpassword123456".to_string());
+
+        assert!(app.vault_key.is_some(), "empezamos desbloqueados");
+        assert!(!app.files.is_empty(), "hay archivos listados");
+
+        let ctx = egui::Context::default();
+        app.ejecutar_bloqueo(&ctx, "Bóveda bloqueada por inactividad");
+
+        assert!(app.vault_key.is_none(), "no debe quedar clave de sesión");
+        assert!(app.password.is_empty(), "no debe quedar contraseña");
+        assert!(
+            app.password_confirm.is_empty(),
+            "no debe quedar contraseña de confirmación"
+        );
+        assert!(app.files.is_empty(), "no debe quedar lista de archivos");
+        assert!(app.selected_files.is_empty(), "no debe haber selección");
+        assert_eq!(app.screen, Screen::Start, "pantalla vuelve al inicio");
+    }
+
+    #[test]
+    fn test_gui_orden_dibujado_con_buscador_activo() {
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion_4();
+        app.sort_by_size = false;
+        app.sort_reverse = false;
+        app.search_files = ".".to_string(); // todos los nombres tienen punto
+
+        let nombres = nombres_filas_dibujadas(&mut app);
+        assert_eq!(
+            nombres,
+            vec!["a.txt", "B.txt", "c.txt", "d.txt"],
+            "con filtro '.' todos pasan y se ordenan por nombre"
+        );
+    }
+    #[allow(clippy::field_reassign_with_default)]
+    fn setup_ordenacion() -> (TempDir, PathBuf, BovedaApp) {
+        let tmp = TempDir::new().unwrap();
+        let vault_dir = tmp.path().join("boveda_datos");
+        init_with_password(&vault_dir, "testpassword123456", &Config::default(), false).unwrap();
+
+        fs::write(tmp.path().join("B.txt"), b"BB").unwrap(); // 2 bytes
+        fs::write(tmp.path().join("a.txt"), b"aaaaaaaaaa").unwrap(); // 10 bytes
+        fs::write(tmp.path().join("c.txt"), b"cccccccccccccccccccc").unwrap(); // 20 bytes
+
+        let key = read_vault_key(&vault_dir, "testpassword123456").unwrap();
+        add_with_key(
+            &vault_dir,
+            &[
+                tmp.path().join("B.txt"),
+                tmp.path().join("a.txt"),
+                tmp.path().join("c.txt"),
+            ],
+            false,
+            &key,
+            &Config::default(),
+            false,
+            None,
+        )
+        .unwrap();
+
+        let vault = Vault::open_with_key(&vault_dir, &key).unwrap();
+        let entries = vault.index.entries.clone();
+
+        let mut app = BovedaApp::default();
+        app.screen = Screen::Main;
+        app.vault_path = vault_dir.clone();
+        app.vault_key = Some(key);
+        app.files = entries;
+
+        (tmp, vault_dir, app)
+    }
+
+    // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    // Ordenación: tests que comprueban el ORDEN DIBUJADO de las filas de la tabla
+    // (no solo el valor de `ordenar_indices`).
+    // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+    /// Crea una bóveda con 4 archivos de nombres y tamaños distintos y devuelve
+    /// la App en pantalla Main, lista para renderizar.
+    #[allow(clippy::field_reassign_with_default)]
+    fn setup_ordenacion_4() -> (TempDir, PathBuf, BovedaApp) {
+        let tmp = TempDir::new().unwrap();
+        let vault_dir = tmp.path().join("boveda_datos");
+        init_with_password(&vault_dir, "testpassword123456", &Config::default(), false).unwrap();
+
+        // Nombres: a.txt (10 B), B.txt (2 B), c.txt (20 B), d.txt (5 B).
+        fs::write(tmp.path().join("B.txt"), b"BB").unwrap(); // 2 bytes
+        fs::write(tmp.path().join("a.txt"), b"aaaaaaaaaa").unwrap(); // 10 bytes
+        fs::write(tmp.path().join("c.txt"), b"cccccccccccccccccccc").unwrap(); // 20 bytes
+        fs::write(tmp.path().join("d.txt"), b"ddddd").unwrap(); // 5 bytes
+
+        let key = read_vault_key(&vault_dir, "testpassword123456").unwrap();
+        add_with_key(
+            &vault_dir,
+            &[
+                tmp.path().join("B.txt"),
+                tmp.path().join("a.txt"),
+                tmp.path().join("c.txt"),
+                tmp.path().join("d.txt"),
+            ],
+            false,
+            &key,
+            &Config::default(),
+            false,
+            None,
+        )
+        .unwrap();
+
+        let vault = Vault::open_with_key(&vault_dir, &key).unwrap();
+        let entries = vault.index.entries.clone();
+
+        let mut app = BovedaApp::default();
+        app.screen = Screen::Main;
+        app.vault_path = vault_dir.clone();
+        app.vault_key = Some(key);
+        app.files = entries;
+
+        (tmp, vault_dir, app)
     }
 }

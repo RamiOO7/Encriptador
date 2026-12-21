@@ -109,7 +109,7 @@ egui 0.29 + rfd 0.13).
 ### Verificaciones finales (cierre 11)
 - `cargo fmt --check`: limpio.
 - `cargo clippy --all-targets -- -D warnings`: 0 warnings.
-- `cargo test -- --test-threads=1`: **83 tests pasan**.
+- `cargo test -- --test-threads=1`: **97 tests pasan (66 core + 8 paths + 23 gui_tests); 0 fallados**.
 - `cargo build --release`: OK.
 - `build-release.ps1`: pasos equivalentes ejecutados manualmente (cargo fmt,
   clippy, test, build). Ejecutable `dist/boveda.exe` generado con hash
