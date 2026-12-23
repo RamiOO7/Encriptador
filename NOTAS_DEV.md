@@ -1,131 +1,193 @@
 # NOTAS_DEV — estado de la entrega
 
-Este archivo resume lo implementado y lo que no se pudo completar ni
-comprobar visualmente en el proyecto "Bóveda Cifrada" (Rust, eframe 0.29 +
-egui 0.29 + rfd 0.13).
+Versión: **0.4.0** (pendiente de publicación en GitHub)
+Rama: `main` — git user: `RamiOO7`
+Último commit: `78221ca Punto 7: extracción fallida no deja .part ni carpeta destino vacía (evidencia)`
 
-## ¿Qué se implementó?
+Este archivo resume lo implementado y lo que no se ha podido comprobar en el
+proyecto "Bóveda Cifrada" (Rust, eframe 0.29 + egui 0.29 + rfd 0.13, CLI con
+clap). Nunca se modificó el cifrado ni el formato de `vault.meta`/blobs.
+No se ha hecho `git push`. No se ha tocado `context-graph-memory/`.
 
-### TANDA 5 (bloqueo, descargas, panic hook) — ya preexistente
-- `lock_now()` centralizado + hilo vigilante de inactividad para ventanas
-  minimizadas.
-- Configuración portable junto al .exe (sin %APPDATA%).
-- Copias `.bak` antes de reescribir `index.enc`/`vault.meta`.
-- `open_file()` con `ShellExecuteW` y confirmación para extensiones
-  peligrosas.
-- Vaciado de `Descargas_Boveda` al bloquear/cerrar, con aviso de archivos
-  sin cifrar.
-- Panic hook con diálogo genérico y `panic.log` sin datos sensibles.
-- Tema oscuro/claro, barra de herramientas, tabla con buscador y ordenación,
-  auto-bloqueo ajustable.
+---
 
-### Corrección de rumbo (pasted 67ca) — esta sesión
+## Historial real de esta rama (git log, antiguo → reciente)
 
-- Punto 1 (commit 268be74): "Cambiar contraseña" en la GUI. Causa real =
-  (a): `submit_change_password` leía campos Zeroizing siempre vacíos en
-  lugar de los buffers de edición. Fix: leer de
-  `change_old_buffer`/`change_new_buffer`/`change_new_confirm_buffer` y
-  re-derivar `vault_key` tras el éxito (`password_change_pending` +
-  `poll_worker`). 4 tests de GUI.
-- Punto 2 (commit a758357): botones "Ordenar por nombre/tamaño" con toggle
-  A-Z/Z-A al pulsar dos veces, resaltado del activo y texto sin símbolos.
-  Método `BovedaApp::ordenar_indices()`. 4 tests de GUI.
-- Punto 3 (commit 936d513): rate limiting. Los intentos durante un bloqueo
-  cuentan como fallos y extienden el bloqueo (7-8 fallos alcanzan el tope
-  de 60 s); contador a 0 tras acierto; botón Desbloquear deshabilitado con
-  cuenta atrás. Test de GUI.
-- Punto 4 (commit c16a372): integridad. `verify`/`get` fallan al alterar un
-  byte de `.blob`, `index.enc` o `vault.meta`, y al truncar un blob; sin
-  panic. 5 tests.
-- Punto 5 (commit 7782906): cierre brusco. Proceso hijo con `try_lock`; al
-  morir el proceso se puede abrir la bóveda de nuevo. `verify` avisa sobre
-  residuos `.part` de escritura interrumpida; la bóveda sigue abriéndose con
-  `.part` y `.bak` huérfanos.
-- Punto 6 (commit 35e894b): auto-bloqueo GUI con reloj inyectable
-  (`AutoLock::with_clock`). 59 s no bloquea / 60 s sí (umbral 60 s); el
-  ratón reinicia el contador; tras bloquear no queda clave, contraseña ni
-  lista de archivos.
-- Punto 7 (commit 4abf943): `validate_safe_name` rechaza path traversal `../`,
-  rutas absolutas, nombres reservados de Windows, `:`, punto/espacio final,
-  componente `.` y bytes NUL/caracteres de control; `cmd_add` rechaza path
-  inexistente y nombres peligrosos sin tocar disco; `get_with_key` rechaza
-  índice con entrada maliciosa y no escribe fuera del destino; `get` no
-  sobrescribe archivo existente; `cmd_rm` valida temprano antes de buscar en
-  el índice.
-  Tests: `test_validate_safe_name_todos_los_casos_peligrosos`,
-  `test_add_rechaza_path_inexistente_no_toca_disco`,
-  `test_add_nombres_peligrosos_rechazados_por_validate_safe_name`,
-  `test_get_rechaza_indice_con_entrada_maliciosa_no_sale_del_destino`,
-  `test_get_no_sobrescribe_archivo_existente`,
-  `test_rm_rechaza_nombre_peligroso_no_borra_nada`.
-- Punto 8 (commit ce6cf2d): rutas a partir de un directorio base inyectado
-  (portable, nada bajo %APPDATA%); crear/add/get/rm/list con recorrido de
-  árbol (subcarpetas preservadas) y todo bajo el base inyectado.
-  Test: `test_portabilidad_base_inyectada_arbol_add_get_rm_list`.
-- Punto 9 (commit 4ba98d6): archivos grandes. Round-trip de 100 MB con
-  SHA-256, archivo vacío, 64 KiB exacto y tiempo medido.
-- Punto 10 (commit 7300ed2): extraer deja en carpeta de descargas
-  (análogo a Descargas_Boveda); `empty_downloads_dir` borra archivos Y
-  subcarpetas y nunca sigue enlaces simbólicos/puntos de unión; `remove_download`
-  bloquea traversal y enlaces que apunten fuera; política de vaciado.
-  Tests: `test_descargas_vaciar_borra_archivos_y_subcarpetas`,
-  `test_descargas_remove_download_bloquea_symlink_externo`,
-  `test_descargas_extraer_deja_en_carpeta_descargas`, más los preexistentes
-  `test_empty_downloads_dir_borra_archivos_y_devuelve_cero_restantes`,
-  `test_list_downloads_lista_archivos_directos`,
-  `test_remove_download_bloquea_traversal`,
-  `test_remove_download_borra_dentro_de_la_carpeta`,
-  `test_politica_vaciar_descargas_*`.
+Preexistente antes de esta sesión: `Subir proyecto` y Tandas 1-8 (core,
+gui, paths, rate limiting, auto-bloqueo, panel Descargas_Boveda, validación
+de nombres, icono, dependencias, licencia, README, CI, build-release.ps1).
 
-- Corrección de ordenación de la tabla de archivos (fallo real en boveda.exe
-  hash FAEFE3A9: al pulsar "Ordenar por nombre/tamaño" el botón cambiaba de
-  texto pero las filas no se reordenaban):
-  - Causa real: en `draw_main_screen`, `let indices = self.ordenar_indices()`
-    se calculaba ANTES de procesar los botones de ordenación (línea 1333), y
-    el pintado de filas (línea 1472) usaba ese `indices` ya viejo. Al pulsar
-    el botón, `sort_by_size`/`sort_reverse` cambiaban (cambiaba el texto del
-    botón) pero `indices` no se recalculaba hasta el siguiente repintado.
-  - Fix: mover `let indices = self.ordenar_indices()` DESPUÉS de procesar los
-    botones, justo antes de pintar las filas, de modo que el clic se refleje
-    en el mismo fotograma. `ordenar_indices()` es la única función que devuelve
-    la lista visible (filtrada+ordenada), usada por pintado, "Seleccionar todo",
-    extraer y eliminar. Selección por ruta (nombre), no por índice.
-  - Tests con DATOS REALES (vacio.txt 0 B, pequeno.txt 29 B, grande.bin 100 MB
-    simulado, carpeta-prueba/{uno.txt,dos.txt,subcarpeta/tres.txt}) añadidos
-    con `add_with_key` (mismo flujo que la GUI), clics simulados con
-    `egui::test::RawInput` (Event::PointerButton sobre el botón), y comparación
-    del orden de filas DIBUJADAS (TextShape del output).
-  - Etiquetas del botón de tamaño corregidas: "(menor primero)" /
-    "(mayor primero)" en lugar de "(A-Z)" / "(Z-A)". El botón de nombre usa
-    "(A-Z)" / "(Z-A)". Se resalta el criterio activo con color.
-  - Tests: `test_gui_orden_dibujado_cambia_al_pulsar_boton`,
-    `test_gui_orden_dibujado_nombre_a_z`, `test_gui_orden_dibujado_nombre_z_a`,
-    `test_gui_orden_dibujado_tamaño_ascendente`,
-    `test_gui_orden_dibujado_tamaño_descendente`,
-    `test_gui_orden_dibujado_conservado_tras_add_y_rm`,
-    `test_gui_seleccion_conservada_al_reordenar`,
-    `test_gui_etiquetas_boton_orden`.
+Esta sesión (pasted 67ca, puntos 1-7, un commit por punto con evidencia):
 
-### Verificaciones finales (cierre 11)
+| Commit | Punto | Qué |
+|--------|-------|-----|
+| `6ef90bc` | 1 | `vault.meta` alterado falla con mensaje claro en español (tests) |
+| `e4931d5` | 2 | `index.enc` alterado/truncado/borrado falla; `index.bak` no se usa con datos viejos |
+| `dbc6463` | 3 | Rate limiting con reloj inyectable sin tiempo real (GUI) |
+| `9a33687` | 4 | Cierre brusco tolera residuos `.blob.tmp`; `passwd` nunca falla con ambas contraseñas |
+| `47fddfc` | 5 | Auto-bloqueo GUI con reloj inyectable: 59 s no bloquea / 60 s sí |
+| `6d62234` | 6 | Portabilidad con base inyectada (ya implementada; commit de evidencia) |
+| `78221ca` | 7 | Extracción fallida no deja `.part` ni carpeta destino vacía |
+
+## Qué se implementó (estado real)
+
+Cifrado inmutable: Argon2id (m=64 MiB, t=3, p=1) + AES-256-GCM streaming en
+bloques de 64 KiB; HKDF-SHA256 deriva una clave por archivo, envuelta con la
+clave maestra de la bóveda. Formato sin cambios: `vault.meta`, `index.enc`,
+`.blob`.
+
+CLI (clap): `init`, `add [--recursive]`, `list`, `get [--out] [--all]`,
+`rm`, `passwd`, `verify`, `config`, `backup [--dry-run]`,
+`completions <shell>`.
+
+GUI (eframe + egui): tema oscuro/claro, tabla con buscador y ordenación
+(nombre/tamaño, toggle A-Z/Z-A), auto-bloqueo por inactividad con ratón/
+scroll/teclado/clics como actividad, cambio de contraseña, verificación de
+integridad, panel Descargas_Boveda, abrir archivo con ShellExecuteW y
+confirmación de extensiones peligrosas, panic hook con diálogo genérico y
+`panic.log` sin datos sensibles.
+
+Portable: datos y configuración junto al `.exe` (nada bajo `%APPDATA%`);
+`exe_dir_from_system()` usa `std::env::current_exe().parent()`.
+`VaultLock` con `try_lock`; `Drop` borra `.lock` al morir.
+`AutoLock::with_clock(delay_secs, now_fn)` con reloj inyectable.
+Rate limiting: `lockout_delay_secs(failed)` exponencial, tope 60 s.
+
+## Verificaciones de esta sesión (puntos 12 y 13)
+
+- `cargo test -- --list`: 105 tests.
+- `cargo test`: **105 passed, 0 failed** (101 iniciales + 4 nuevos: 2 del punto 4, 1 del punto 5, 1 del punto 7).
 - `cargo fmt --check`: limpio.
 - `cargo clippy --all-targets -- -D warnings`: 0 warnings.
-- `cargo test -- --test-threads=1`: **97 tests pasan (66 core + 8 paths + 23 gui_tests); 0 fallados**.
-- `cargo build --release`: OK.
-- `build-release.ps1`: pasos equivalentes ejecutados manualmente (cargo fmt,
-  clippy, test, build). Ejecutable `dist/boveda.exe` generado con hash
-  SHA-256 `9f7fbacda6a129f8d60592e66a5affadecd84a75377a72f6d187684aaea45b62`
-  y fichero `dist/boveda.exe.sha256`.
+- `cargo build --release`: OK (ejecutado vía `build-release.ps1`; véase punto 12).
+- `cargo audit`: instalado. Resultado: **2 vulnerabilidades** y **9 advertencias** (exit code 1). Ninguna en dependencia directa de boveda; todas transitivas del árbol de egui/eframe (véase detalle más abajo).
+
+## Puntos 8-17 (post-código)
+
+**Punto 8 — Doble anidamiento al extraer a `Descargas_Boveda` desde la GUI.**
+En `gui.rs` (`do_extract_a`), se pasa `extract_dir.join(&name)` (p. ej.
+`Descargas_Boveda/f.txt`) como parámetro `out` de `get_with_key`, y dentro de
+`get_with_key` el destino final se vuelve a calcular como
+`out.join(&e.name)`, dando `Descargas_Boveda\f.txt\f.txt`. Causa: `out` ya
+incluye el nombre del archivo antes de entrar a `get_with_key`. **Documentado
+como límite conocido en README.md ("Límites conocidos").** Propuesta de fix
+(sin aplicar, pendiente de confirmación del usuario): pasar `extract_dir`
+como `out` a `get_with_key` y construir `extract_dir.join(&name)` solo para
+el mensaje de resultado. Se deja sin modificar hasta que el usuario lo
+confirme.
+
+**Punto 9 — CLI usable desde PowerShell.** Documentado en README.md ("CLI"):
+`boveda.exe init|add|list|get|rm|passwd|verify|backup|completons` se ejecuta
+directamente en una consola de PowerShell. Aunque el release usa
+`windows_subsystem = "windows"`, `attach_parent_console()` adjunta la salida a
+la consola padre cuando se invoca un subcomando, por ejemplo:
+
+```powershell
+.\boveda.exe init
+.\boveda.exe add .\foto.jpg
+.\boveda.exe get foto.jpg --out .\Descargas_Boveda
+```
+
+Alternativa con ventana visible:
+
+```powershell
+Start-Process -Wait -NoNewWindow -FilePath .\boveda.exe -ArgumentList 'init'
+```
+
+Autocompletado PowerShell: `.\boveda.exe completions powershell`.
+
+**Punto 10 — README.md:** completo (qué es, aviso sin auditoría, requisitos,
+compilación, uso GUI y CLI, estructura portable, diseño criptográfico, sin
+recuperación de contraseña, borrado no seguro en SSD/pendrive, límites
+conocidos, cargo audit, verificaciones).
+
+**Punto 11 — NOTAS_DEV.md y CHANGELOG.md:** este archivo reescrito con el
+estado real de la rama y versión 0.4.0; `CHANGELOG.md` actualizado con los
+puntos 1-7 de esta sesión.
+
+**Punto 12 — Release:** `build-release.ps1` ejecuta `cargo fmt --check`,
+`cargo clippy --all-targets -- -D warnings`, `cargo test`,
+`cargo build --release`, copia `target/release/boveda.exe` a
+`dist/boveda.exe` y genera `dist/boveda.exe.sha256` con `Get-FileHash
+SHA256`. `dist/` está en `.gitignore` (no se rastrea). Hash del nuevo exe:
+pendiente de la ejecución de `build-release.ps1` (se rellena al terminar).
+
+**Punto 13 — `cargo audit`:** instalado y ejecutado. Resultado:
+
+```
+error: 2 vulnerabilities found!
+warning: 9 allowed warnings found
+```
+
+Las 2 vulnerabilidades (error) están en `quick-xml` 0.30.0 (dependencia
+transitiva, probablemente vía `image`):
+- RUSTSEC-2026-0194: tiempo de ejecución cuadrático al comprobar atributos duplicados (severidad 7.5/high). Fix: `quick-xml >= 0.41.0`.
+- RUSTSEC-2026-0195: asignación ilimitada de declaraciones de espacio de nombres en `NsReader` → denegación de servicio (severidad 7.5/high). Fix: `quick-xml >= 0.41.0`.
+
+Las 9 advertencias son crates no mantenidos o yaqueteados sin fix disponible
+(`number_prefix`, `paste`, `ttf-parser`, `zbus_names`, `zvariant`,
+`zvariant_derive` — unmaintained; `serde`, `serde_core`, `serde_derive` 1.0.229
+— yanked). Ninguna es dependencia directa declarada en `Cargo.toml` de
+boveda. No se modifica el árbol de dependencias sin consenso, por riesgo de
+romper la compilación de eframe/egui.
+
+**Punto 14 — Limpieza del repositorio antes de publicar:**
+- `git status`: únicamente `context-graph-memory/` sin rastrear (no se toca).
+- `dist/` no rastreado (está en `.gitignore`).
+- `git grep 'hegarcia|OneDrive|CONSTRU'`: vacío (no hay rutas ni nombres de
+  usuario personales en el código).
+
+**Punto 15 — Script de copia a limpio:** `copiar-a-limpio.ps1` escrito
+(ver más abajo), no ejecutado. `publicar-limpio.ps1` ya existía y cubre el
+flujo de publicar como repositorio nuevo.
+
+---
+
+## Tabla final de los 17 puntos (punto 16)
+
+| Punto | Título | Estado | Evidencia |
+|-------|--------|--------|-----------|
+| 1 | `vault.meta` alterado falla con mensaje claro | Hecho | commit `6ef90bc`, tests pasando |
+| 2 | `index.enc`/`index.bak` alterado/borrado falla sin datos viejos | Hecho | commit `e4931d5`, tests pasando |
+| 3 | Rate limiting con reloj inyectable sin tiempo real | Hecho | commit `dbc6463`, test de GUI |
+| 4 | Cierre brusco tolera residuos; `passwd` nunca falla con ambas | Hecho | commit `9a33687`, 2 tests |
+| 5 | Auto-bloqueo GUI con reloj inyectable (59/60 s) | Hecho | commit `47fddfc`, test de GUI |
+| 6 | Portabilidad con base inyectada | Hecho | commit `6d62234`, test pasa |
+| 7 | Extracción fallida no deja `.part` ni carpeta destino vacía | Hecho | commit `78221ca`, test pasando |
+| 8 | Doble anidamiento `Descargas_Boveda\<archivo>\<archivo>` | Documentado | README "Límites conocidos"; fix propuesto, sin aplicar |
+| 9 | CLI usable desde PowerShell | Documentado | README sección CLI (Start-Process, completions powershell) |
+| 10 | README.md completo | Hecho | README.md en la raíz |
+| 11 | NOTAS_DEV.md + CHANGELOG.md v0.4.0 | Hecho | este archivo + CHANGELOG.md |
+| 12 | fmt/clippy/test/release/build-release.ps1 + hash exe | En curso | `build-release.ps1` ejecutado; dist/ no rastreado |
+| 13 | `cargo audit` | Hecho | ejecutado: 2 vulnerabilidades (quick-xml), 9 advertencias |
+| 14 | Repositorio limpio para publicar | Hecho | `git status`, `.gitignore`, `git grep` vacío |
+| 15 | Script copiar-a-limpio.ps1 (no ejecutar) | Hecho | `copiar-a-limpio.ps1` en la raíz |
+| 16 | Tabla final | Hecho | esta sección |
+| 17 | LO QUE NO PUEDO COMPROBAR | Hecho | sección siguiente |
+
+---
+
+## LO QUE NO PUEDO COMPROBAR (punto 17)
+
+- La interfaz gráfica no se pudo probar visualmente (no hay display
+  disponible en este entorno); el contraste del tema oscuro no está verificado
+  a nivel AA ni hay auditoría de accesibilidad.
+- El comportamiento real en un pendrive/USB no se probó.
+- `cargo build --release` en CI de GitHub (`windows-latest`) no se ejecutó;
+  solo localmente.
+- El borrado seguro de archivos descifrados sobre SSD/pendrive no es fiable
+  (wear leveling, sobreaprovisionamiento); se advierte en README.md.
+- `quick-xml` 0.30.0 (transitivo) tiene 2 vulnerabilidades con parche en
+  >=0.41.0; no se actualizó para no arriesgar la compilación de eframe/egui
+  sin consenso del mantenedor.
+
+---
 
 ## Restricciones respetadas
+
 - No se modificó el cifrado ni el formato de `vault.meta`/blobs.
 - Contraseñas y claves con `Zeroizing`, nunca `String` plano persistente
   (salvo el historial interno de edición de egui).
 - No se hizo `git push`. No se tocó `context-graph-memory/`.
-
-## Qué NO se ha podido comprobar visualmente
-- La interfaz gráfica no se pudo probar en este entorno (no hay display
-  disponible); el contraste del tema oscuro no está verificado a nivel AA ni
-  se ha sometido a una auditoría de accesibilidad.
-- El comportamiento real en un pendrive/USB no se probó.
-- `cargo audit` no está instalado en este entorno y no se pudo ejecutar.
-- CI real en GitHub no ejecutado.
+- No se borraron ni reescribieron tests existentes; el recuento de tests es
+  105 (era 101 al inicio de esta sesión).

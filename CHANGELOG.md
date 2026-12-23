@@ -27,5 +27,22 @@
   "si pierdes la contraseña no hay recuperación", límites conocidos).
 - LICENSE (MIT) y SECURITY.md con cómo reportar vulnerabilidades.
 
+### Esta pre-publicación (pasted 67ca, puntos 1-7)
+
+- Punto 1: `vault.meta` alterado falla con mensaje claro en español (commit
+  `6ef90bc`, tests).
+- Punto 2: `index.enc` alterado/truncado/borrado falla; `index.bak` no se usa
+  con datos viejos (commit `e4931d5`, tests).
+- Punto 3: rate limiting con reloj inyectable sin tiempo real en la GUI
+  (commit `dbc6463`, test de GUI).
+- Punto 4: cierre brusco tolera residuos `.blob.tmp`; `passwd` nunca falla con
+  ambas contraseñas (commit `9a33687`, 2 tests).
+- Punto 5: auto-bloqueo GUI con reloj inyectable: 59 s no bloquea / 60 s sí
+  (commit `47fddfc`, test de GUI).
+- Punto 6: portabilidad con base inyectada, nada bajo `%APPDATA%`
+  (commit `6d62234`, test de árbol add/get/rm/list).
+- Punto 7: extracción fallida no deja `.part` ni carpeta de destino vacía
+  (commit `78221ca`, test `test_extraccion_falla_blob_alterado...`).
+
 Nota: esta aplicación no ha sido auditada externamente por especialistas en
 criptografía ni seguridad.
