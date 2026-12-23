@@ -3632,6 +3632,66 @@ mod gui_tests {
         );
     }
     #[allow(clippy::field_reassign_with_default)]
+    /// Punto 5: auto-bloqueo con reloj inyectable en la GUI.
+    /// A los 59 s no bloquea; a los 60 s sí. Tras bloquear no queda clave
+    /// de sesión. No usa tiempo real.
+    #[test]
+    fn test_gui_auto_bloqueo_reloj_inyectable_59_no_60_si() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion();
+        app.screen = Screen::Main;
+
+        // Reloj inyectable: avanza solo cuando movemos la variable simulada.
+        let simulado = Arc::new(AtomicU64::new(0));
+        let inicio = Instant::now();
+        let ahora_gui = {
+            let s = simulado.clone();
+            let i = inicio;
+            move || i + Duration::from_secs(s.load(Ordering::Relaxed))
+        };
+        let ahora_lock = {
+            let s = simulado.clone();
+            let i = inicio;
+            move || i + Duration::from_secs(s.load(Ordering::Relaxed))
+        };
+        app.now_fn = Box::new(ahora_gui);
+
+        // Auto-bloqueo con reloj inyectable, umbral 60 s.
+        app.auto_lock = Some(AutoLock::with_clock(60, ahora_lock));
+
+        let ctx = egui::Context::default();
+
+        // A los 59 s no debe bloquear y la clave debe seguir.
+        simulado.store(59, Ordering::Relaxed);
+        assert!(
+            !app.auto_lock.as_ref().unwrap().should_lock(),
+            "a los 59 s no debe bloquear"
+        );
+        assert!(app.vault_key.is_some(), "a los 59 s la clave debe seguir");
+
+        // A los 60 s debe bloquear.
+        simulado.store(60, Ordering::Relaxed);
+        assert!(
+            app.auto_lock.as_ref().unwrap().should_lock(),
+            "a los 60 s debe bloquear"
+        );
+        app.lock_now(&ctx, "Bóveda bloqueada por inactividad", true);
+
+        // Tras bloquear no queda clave de sesión ni queda pendiente de desbloqueo.
+        assert!(
+            app.vault_key.is_none(),
+            "tras bloquear no debe quedar clave de sesión"
+        );
+        assert!(
+            app.auto_lock_blocked,
+            "tras bloquear auto_lock_blocked debe estar activo"
+        );
+    }
+
+    #[allow(clippy::field_reassign_with_default)]
     fn setup_ordenacion() -> (TempDir, PathBuf, BovedaApp) {
         let tmp = TempDir::new().unwrap();
         let vault_dir = tmp.path().join("boveda_datos");
