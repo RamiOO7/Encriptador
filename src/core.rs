@@ -1182,6 +1182,7 @@ pub(crate) fn get_with_key(
         return Ok(());
     }
 
+    let out_existed = out.exists();
     fs::create_dir_all(out)?;
     let total_size: u64 = targets.iter().map(|e| e.size).sum();
     let mut bytes_done: u64 = 0;
@@ -1198,7 +1199,7 @@ pub(crate) fn get_with_key(
             }
             bail!("{name} ya existe en la carpeta de destino; elige otra carpeta o bórralo.");
         }
-        decrypt_file(
+        match decrypt_file(
             key,
             &dir.join(&e.blob),
             &dst,
@@ -1213,7 +1214,19 @@ pub(crate) fn get_with_key(
                     cb(frac.min(1.0), &format!("Descifrado: {}", e.name));
                 }
             }),
-        )?;
+        ) {
+            Ok(()) => {}
+            Err(e) => {
+                // Punto 7: si la extracción falla y nosotros creamos la carpeta
+                // de destino, no dejemos residuos: decrypt_file ya borró el .part,
+                // y aquí retiramos la carpeta solo si quedó vacía (nunca borramos
+                // archivos que se extrajeron bien antes de una falla parcial).
+                if !out_existed {
+                    let _ = fs::remove_dir(out);
+                }
+                return Err(e);
+            }
+        }
         if let Some(cb) = on_progress.as_mut() {
             let frac = if total_size > 0 {
                 bytes_done as f32 / total_size as f32
@@ -1264,7 +1277,9 @@ pub(crate) fn cmd_get(
         }
         targets.iter().map(|e| e.size).sum()
     };
-    fs::create_dir_all(out)?;
+    // La carpeta de destino la crea get_with_key (y es quien la limpia si la
+    // extracción falla: punto 7). No se crea aquí para que out_existed refleje
+    // el estado real previo a la operación.
     let mut pb = create_progress_bar(total_size, "Descifrando", config);
     let result = get_with_key(
         dir,
@@ -3698,6 +3713,52 @@ mod tests {
         assert!(
             !vault_dir.join(".lock").exists(),
             "no debe quedar .lock activo tras las operaciones"
+        );
+    }
+
+    /// Punto 7: extracción fallida. Un .blob alterado hace fallar el get; tras la
+    // falla no debe quedar un .part huérfano ni la carpeta de destino vacía que la
+    // operación creó.
+    #[test]
+    #[serial]
+    fn test_extraccion_falla_blob_alterado_no_deja_parte_ni_carpeta_vacia() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+        let f1 = create_test_file(tmp.path(), "f.txt", b"contenido a proteger");
+        cmd_add(&vault_dir, &[f1], false, &config, false).unwrap();
+
+        // Alterar el blob para romper la autenticación AES-GCM.
+        let blob = {
+            let v = Vault::open_with_password(&vault_dir, "testpassword123456").unwrap();
+            v.index.entries[0].blob.clone()
+        };
+        let p = vault_dir.join(&blob);
+        let mut data = fs::read(&p).unwrap();
+        let last = data.len() - 1;
+        data[last] ^= 0x01;
+        fs::write(&p, data).unwrap();
+
+        // Destino nuevo (análogo a Descargas_Boveda): no existe antes.
+        let out_dir = tmp.path().join("Descargas_Boveda");
+        assert!(
+            !out_dir.exists(),
+            "el destino no existe antes de la extracción"
+        );
+
+        // La extracción debe fallar por el blob dañado.
+        assert!(
+            cmd_get(&vault_dir, "f.txt", &out_dir, false, &config, false).is_err(),
+            "get de blob alterado debe fallar"
+        );
+
+        // Ni .part ni carpeta de destino vacía deben quedar tras la falla.
+        assert!(
+            !out_dir.join("f.txt.part").exists(),
+            "no debe quedar .part tras la falla de extracción"
+        );
+        assert!(
+            !out_dir.exists(),
+            "no debe quedar carpeta de destino vacía tras la falla de extracción"
         );
     }
 }
