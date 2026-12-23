@@ -716,7 +716,8 @@ pub(crate) struct Vault {
 pub(crate) fn read_vault_key(dir: &Path, password: &str) -> Result<Key> {
     let meta: Meta = serde_json::from_slice(
         &fs::read(dir.join("vault.meta")).context("No hay bóveda aquí. Ejecuta 'init' primero.")?,
-    )?;
+    )
+    .context("vault.meta está corrupto o no es un JSON válido")?;
     meta.validate_version()?;
     let salt = hex::decode(&meta.salt)?;
     let wrap_key = kdf(password, &salt, meta.m_cost, meta.t_cost, meta.p_cost)?;
@@ -3362,5 +3363,151 @@ mod tests {
             1,
             "debe quedar exactamente un blob (fuera.txt)"
         );
+    }
+
+    // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    // Punto 1: vault.meta alterado debe fallar con mensaje claro en español,
+    // sin panic, sin abrir bóveda a medias, sin revelar rutas completas,
+    // claves ni contraseña. Tras restaurar, abre con normalidad.
+    // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+    /// Escribe `valor` como JSON pretty en `ruta`.
+    fn escribir_meta(ruta: &Path, valor: &serde_json::Value) {
+        fs::write(ruta, serde_json::to_string_pretty(valor).unwrap()).unwrap();
+    }
+
+    /// Comprueba que `res` es un error, que el mensaje es en español y que no
+    // revela la ruta completa ni la contraseña.
+    fn assert_meta_error<T>(res: &Result<T, anyhow::Error>, ruta: &str, pass: &str) {
+        assert!(
+            res.is_err(),
+            "se esperaba error al abrir con vault.meta manipulado"
+        );
+        let msg = format!("{}", res.as_ref().err().unwrap());
+        assert!(
+            !msg.contains(ruta),
+            "el mensaje revela la ruta completa: {}",
+            msg
+        );
+        assert!(
+            !msg.contains(pass),
+            "el mensaje revela la contraseña: {}",
+            msg
+        );
+        assert!(
+            msg.contains("dañ")
+                || msg.contains("formato")
+                || msg.contains("bóveda")
+                || msg.contains("contraseña")
+                || msg.contains("vacío")
+                || msg.contains("basura")
+                || msg.contains("JSON")
+                || msg.contains("json")
+                || msg.contains("seguro")
+                || msg.contains("parámetros")
+                || msg.contains("mínimo"),
+            "el mensaje no es claro en español: {}",
+            msg
+        );
+    }
+
+    #[test]
+    fn test_vault_meta_alterado_mensaje_claro_espanol() {
+        let (tmp, vault_dir, pass, config) = setup_test_vault();
+        let pass_str = pass.as_str();
+        let meta_path = vault_dir.join("vault.meta");
+        let ruta_str = meta_path.to_string_lossy().to_string();
+
+        // Bóveda válida (cmd_init crea la bóveda y libera el lock al terminar)
+        cmd_init(&vault_dir, &config, false).unwrap();
+        let key = read_vault_key(&vault_dir, pass_str).unwrap();
+        let _ = Vault::open_with_key(&vault_dir, &key).unwrap();
+
+        let meta_orig = fs::read_to_string(&meta_path).unwrap();
+        let meta: serde_json::Value = serde_json::from_str(&meta_orig).unwrap();
+
+        // 1. Byte alterado en salt (sigue siendo hex válido, pero cambia el valor)
+        let mut m = meta.clone();
+        if let Some(serde_json::Value::String(s)) = m.get_mut("salt") {
+            if !s.is_empty() {
+                let c = s.chars().next().unwrap();
+                let reemplazo = if c == '0' { '1' } else { '0' };
+                *s = s.replacen(&c.to_string(), &reemplazo.to_string(), 1);
+            }
+        }
+        escribir_meta(&meta_path, &m);
+        assert_meta_error(
+            &read_vault_key(&tmp.path().join("vault"), pass_str),
+            &ruta_str,
+            pass_str,
+        );
+        escribir_meta(&meta_path, &meta);
+        let _ = read_vault_key(&tmp.path().join("vault"), pass_str).unwrap(); // restaurado OK
+
+        // 2. Byte alterado en wrapped_key
+        let mut m = meta.clone();
+        if let Some(serde_json::Value::String(w)) = m.get_mut("wrapped_key") {
+            if !w.is_empty() {
+                let c = w.chars().next().unwrap();
+                let reemplazo = if c == '0' { '1' } else { '0' };
+                *w = w.replacen(&c.to_string(), &reemplazo.to_string(), 1);
+            }
+        }
+        escribir_meta(&meta_path, &m);
+        assert_meta_error(
+            &read_vault_key(&tmp.path().join("vault"), pass_str),
+            &ruta_str,
+            pass_str,
+        );
+        escribir_meta(&meta_path, &meta);
+        let _ = read_vault_key(&tmp.path().join("vault"), pass_str).unwrap();
+
+        // 3. Parámetro Argon2 fuera de rango (m_cost muy bajo)
+        let mut m = meta.clone();
+        m.as_object_mut()
+            .unwrap()
+            .insert("m_cost".to_string(), serde_json::json!(1));
+        escribir_meta(&meta_path, &m);
+        assert_meta_error(
+            &read_vault_key(&tmp.path().join("vault"), pass_str),
+            &ruta_str,
+            pass_str,
+        );
+        escribir_meta(&meta_path, &meta);
+        let _ = read_vault_key(&tmp.path().join("vault"), pass_str).unwrap();
+
+        // 4. vault.meta truncado a la mitad
+        let bytes = meta_orig.into_bytes();
+        let mitad = bytes.len() / 2;
+        fs::write(&meta_path, &bytes[..mitad]).unwrap();
+        assert_meta_error(
+            &read_vault_key(&tmp.path().join("vault"), pass_str),
+            &ruta_str,
+            pass_str,
+        );
+        fs::write(&meta_path, serde_json::to_string_pretty(&meta).unwrap()).unwrap();
+        let _ = read_vault_key(&tmp.path().join("vault"), pass_str).unwrap();
+
+        // 5. vault.meta vacío
+        fs::write(&meta_path, b"").unwrap();
+        assert_meta_error(
+            &read_vault_key(&tmp.path().join("vault"), pass_str),
+            &ruta_str,
+            pass_str,
+        );
+        fs::write(&meta_path, serde_json::to_string_pretty(&meta).unwrap()).unwrap();
+        let _ = read_vault_key(&tmp.path().join("vault"), pass_str).unwrap();
+
+        // 6. vault.meta con basura
+        fs::write(&meta_path, b"esto no es json ni nada {{{").unwrap();
+        assert_meta_error(
+            &read_vault_key(&tmp.path().join("vault"), pass_str),
+            &ruta_str,
+            pass_str,
+        );
+        // 7. Tras restaurar, abre con normalidad (no queda bóveda a medias)
+        fs::write(&meta_path, serde_json::to_string_pretty(&meta).unwrap()).unwrap();
+        let key = read_vault_key(&tmp.path().join("vault"), pass_str).unwrap();
+        let _v = Vault::open_with_key(&tmp.path().join("vault"), &key).unwrap();
     }
 }
