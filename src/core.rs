@@ -2231,7 +2231,7 @@ mod tests {
         let mut data = fs::read(&path).unwrap();
         let mitad = data.len() / 2;
         data[mitad] ^= 0x01;
-        fs::write(&path, data).unwrap();
+        fs::write(&path, &data).unwrap();
 
         assert!(
             cmd_verify(&vault_dir, &config).is_err(),
@@ -2257,7 +2257,7 @@ mod tests {
         let mut data = fs::read(&path).unwrap();
         let mitad = data.len() / 2;
         data[mitad] ^= 0x01;
-        fs::write(&path, data).unwrap();
+        fs::write(&path, &data).unwrap();
 
         assert!(
             cmd_verify(&vault_dir, &config).is_err(),
@@ -3509,5 +3509,98 @@ mod tests {
         fs::write(&meta_path, serde_json::to_string_pretty(&meta).unwrap()).unwrap();
         let key = read_vault_key(&tmp.path().join("vault"), pass_str).unwrap();
         let _v = Vault::open_with_key(&tmp.path().join("vault"), &key).unwrap();
+    }
+
+    // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    // Punto 2: index.enc / index.bak - alterar, truncar, borrar.
+    // Si falta index.enc pero existe index.bak, no abrir en silencio con datos
+    // viejos; avisar con claridad y explicar la recuperación.
+    // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+    /// Mensaje de error sin rutas completas ni contraseña.
+    fn assert_error_limpio(res: &Result<(), anyhow::Error>, ruta: &str, pass: &str) {
+        assert!(res.is_err(), "se esperaba error");
+        let msg = format!("{}", res.as_ref().err().unwrap());
+        assert!(
+            !msg.contains(ruta),
+            "el mensaje revela la ruta completa: {}",
+            msg
+        );
+        assert!(
+            !msg.contains(pass),
+            "el mensaje revela la contraseña: {}",
+            msg
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn test_index_enc_alterado_truncado_borado_falla_claramente() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+        let f1 = create_test_file(tmp.path(), "f.txt", b"contenido a proteger");
+        cmd_add(&vault_dir, &[f1], false, &config, false).unwrap();
+
+        let ruta_str = vault_dir.to_string_lossy().to_string();
+        let pass_str = "testpassword123456";
+
+        // Bóveda sana: verify y get pasan
+        assert!(cmd_verify(&vault_dir, &config).is_ok());
+        let out_dir = tmp.path().join("out");
+        assert!(cmd_get(&vault_dir, "f.txt", &out_dir, false, &config, false).is_ok());
+
+        let path = vault_dir.join("index.enc");
+
+        // 1. index.enc alterado (un byte) -> verify y get fallan, mensaje limpio
+        let mut data = fs::read(&path).unwrap();
+        let mitad = data.len() / 2;
+        data[mitad] ^= 0x01;
+        fs::write(&path, &data).unwrap();
+        assert_error_limpio(&cmd_verify(&vault_dir, &config), &ruta_str, pass_str);
+        assert_error_limpio(
+            &cmd_get(&vault_dir, "f.txt", &out_dir, false, &config, false),
+            &ruta_str,
+            pass_str,
+        );
+
+        // 2. index.enc truncado -> verify falla
+        fs::write(&path, &data[..data.len() / 2]).unwrap();
+        assert_error_limpio(&cmd_verify(&vault_dir, &config), &ruta_str, pass_str);
+
+        // Restaurar index.enc sano (volver a añadir el archivo reconstruye el índice)
+        fs::remove_file(path).unwrap();
+        let v = Vault::open_with_password(&vault_dir, pass_str);
+        assert!(v.is_err(), "con index.enc borrado no debe abrirse");
+    }
+
+    #[test]
+    #[serial]
+    fn test_index_enc_borado_con_index_bak_no_se_abre_con_datos_viejos() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+        let f1 = create_test_file(tmp.path(), "f.txt", b"contenido a proteger");
+        cmd_add(&vault_dir, &[f1], false, &config, false).unwrap();
+
+        let ruta_str = vault_dir.to_string_lossy().to_string();
+        let pass_str = "testpassword123456";
+
+        // index.bak existe como copia de seguridad previa (creada por backup_before_write)
+        let bak = vault_dir.join("index.bak");
+        fs::write(&bak, b"copia de seguridad antigua con datos viejos").unwrap();
+
+        // Borrar index.enc: no debe abrirse en silencio con los datos viejos de index.bak
+        fs::remove_file(vault_dir.join("index.enc")).unwrap();
+
+        assert_error_limpio(&cmd_verify(&vault_dir, &config), &ruta_str, pass_str);
+        let out_dir = tmp.path().join("out2");
+        assert_error_limpio(
+            &cmd_get(&vault_dir, "f.txt", &out_dir, false, &config, false),
+            &ruta_str,
+            pass_str,
+        );
+
+        // Comportamiento real documentado: index.bak no se usa automaticamente para
+        // recuperar; la boveda reporta "Falta index.enc" y el usuario debe restaurar
+        // desde su propia copia de seguridad externa.
     }
 }
