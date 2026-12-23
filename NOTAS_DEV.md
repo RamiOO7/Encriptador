@@ -109,8 +109,10 @@ puntos 1-7 de esta sesión.
 `cargo clippy --all-targets -- -D warnings`, `cargo test`,
 `cargo build --release`, copia `target/release/boveda.exe` a
 `dist/boveda.exe` y genera `dist/boveda.exe.sha256` con `Get-FileHash
-SHA256`. `dist/` está en `.gitignore` (no se rastrea). Hash del nuevo exe:
-pendiente de la ejecución de `build-release.ps1` (se rellena al terminar).
+SHA256`. `dist/` está en `.gitignore` (no se rastrea). Hash SHA-256 del nuevo
+ejecutable `dist/boveda.exe`:
+`92BCFEA5C2014DB91817A4A9A6E6710C746D4032696509B7D91F794B9B0EBF3E`
+(archivo `dist/boveda.exe.sha256`).
 
 **Punto 13 — `cargo audit`:** instalado y ejecutado. Resultado:
 
@@ -158,7 +160,7 @@ flujo de publicar como repositorio nuevo.
 | 9 | CLI usable desde PowerShell | Documentado | README sección CLI (Start-Process, completions powershell) |
 | 10 | README.md completo | Hecho | README.md en la raíz |
 | 11 | NOTAS_DEV.md + CHANGELOG.md v0.4.0 | Hecho | este archivo + CHANGELOG.md |
-| 12 | fmt/clippy/test/release/build-release.ps1 + hash exe | En curso | `build-release.ps1` ejecutado; dist/ no rastreado |
+| 12 | fmt/clippy/test/release/build-release.ps1 + hash exe | Hecho | `build-release.ps1`: 105 tests OK, fmt y clippy limpios, release OK; hash `92BCFEA5...0EBF3E` en `dist/boveda.exe.sha256` (dist/ no rastreado) |
 | 13 | `cargo audit` | Hecho | ejecutado: 2 vulnerabilidades (quick-xml), 9 advertencias |
 | 14 | Repositorio limpio para publicar | Hecho | `git status`, `.gitignore`, `git grep` vacío |
 | 15 | Script copiar-a-limpio.ps1 (no ejecutar) | Hecho | `copiar-a-limpio.ps1` en la raíz |
