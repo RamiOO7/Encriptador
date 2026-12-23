@@ -3603,4 +3603,101 @@ mod tests {
         // recuperar; la boveda reporta "Falta index.enc" y el usuario debe restaurar
         // desde su propia copia de seguridad externa.
     }
+
+    /// Cierre brusco: una escritura interrumpida de un archivo grande deja un
+    /// residuo `.*.blob.tmp` huérfano. La bóveda debe abrirse, `verify` debe
+    /// tolerar el residuo sin panic, no debe quedar `.lock` activo y, al borrar
+    /// el residuo, todo sigue funcionando.
+    #[test]
+    #[serial]
+    fn test_cierre_brusco_blob_grande_residuo_tolerado() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+        let f1 = create_test_file(tmp.path(), "f.txt", b"contenido a proteger");
+        cmd_add(&vault_dir, &[f1], false, &config, false).unwrap();
+
+        // Residuo de escritura interrumpida de un blob: fichero .blob.tmp huérfano.
+        let blob = vault_dir
+            .read_dir()
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .find(|e| e.path().extension().and_then(|s| s.to_str()) == Some("blob"))
+            .map(|e| e.path())
+            .expect("debe haber un .blob tras el add");
+        let residuo = blob.with_extension("blob.tmp");
+        fs::write(&residuo, b"datos parciales de escritura interrumpida").unwrap();
+
+        // La bóveda se abre y verify tolera el residuo sin panic.
+        let key = read_vault_key(&vault_dir, "testpassword123456").unwrap();
+        Vault::open_with_key(&vault_dir, &key).unwrap();
+        assert!(
+            cmd_verify(&vault_dir, &config).is_ok(),
+            "verify debe tolerar residuos de escritura interrumpida"
+        );
+        assert!(
+            !vault_dir.join(".lock").exists(),
+            "no debe quedar .lock activo tras la operación"
+        );
+
+        // Al borrar el residuo, todo sigue bien.
+        fs::remove_file(&residuo).unwrap();
+        let key2 = read_vault_key(&vault_dir, "testpassword123456").unwrap();
+        Vault::open_with_key(&vault_dir, &key2).unwrap();
+    }
+
+    /// Cambiar contraseña (`passwd`) es atómico: tras una interrupción la bóveda
+    /// se abre con la contraseña antigua O la nueva, nunca fallando con ambas.
+    #[test]
+    #[serial]
+    fn test_passwd_interrumpido_nunca_falla_con_ambas_contraseñas() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+        let f1 = create_test_file(tmp.path(), "f.txt", b"secreto");
+        cmd_add(&vault_dir, &[f1], false, &config, false).unwrap();
+
+        let meta_path = vault_dir.join("vault.meta");
+        let meta_vieja = fs::read(&meta_path).unwrap();
+
+        // Cambio de contraseña aplicado correctamente (atómico: backup + rename).
+        passwd_with_password(
+            &vault_dir,
+            "testpassword123456",
+            "nuevacontraseña123456",
+            &config,
+            false,
+        )
+        .unwrap();
+        let meta_nueva = fs::read(&meta_path).unwrap();
+        assert_ne!(meta_vieja, meta_nueva, "el meta debe cambiar tras passwd");
+
+        // Escenario A: interrupción antes de aplicar (queda meta antigua).
+        fs::write(&meta_path, &meta_vieja).unwrap();
+        assert!(
+            Vault::open_with_password(&vault_dir, "testpassword123456").is_ok(),
+            "con meta antigua debe abrirse con la contraseña antigua"
+        );
+        assert!(
+            Vault::open_with_password(&vault_dir, "nuevacontraseña123456").is_err(),
+            "con meta antigua no debe abrirse con la contraseña nueva"
+        );
+
+        // Escenario B: interrupción después de aplicar (queda meta nueva).
+        fs::write(&meta_path, &meta_nueva).unwrap();
+        assert!(
+            Vault::open_with_password(&vault_dir, "nuevacontraseña123456").is_ok(),
+            "con meta nueva debe abrirse con la contraseña nueva"
+        );
+        assert!(
+            Vault::open_with_password(&vault_dir, "testpassword123456").is_err(),
+            "con meta nueva no debe abrirse con la contraseña antigua"
+        );
+
+        // Dejar la bóveda consistente con la nueva contraseña.
+        fs::write(&meta_path, &meta_nueva).unwrap();
+        assert!(Vault::open_with_password(&vault_dir, "nuevacontraseña123456").is_ok());
+        assert!(
+            !vault_dir.join(".lock").exists(),
+            "no debe quedar .lock activo tras las operaciones"
+        );
+    }
 }
