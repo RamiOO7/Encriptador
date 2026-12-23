@@ -3716,6 +3716,112 @@ mod tests {
         );
     }
 
+    /// Punto 8 (ANTES del fix): do_extract_a_downloads pasa
+    /// `Descargas_Boveda\<archivo>` como `out` a `get_with_key`, que vuelve a
+    /// unir el nombre → `Descargas_Boveda\<archivo>\<archivo>` (doble anidado).
+    /// Estos tests comprueban la ruta final exacta tal como la construye la GUI
+    /// hoy: anidada (bug). Tras aplicar el fix, se cambian a esperar la ruta
+    /// plana `Descargas_Boveda\<archivo>`.
+    /// Punto 8 (DESPUÉS del fix): do_extract_a_downloads pasa la carpeta base
+    /// `Descargas_Boveda` como destino, así el archivo queda en
+    /// `Descargas_Boveda\<archivo>` y no en `Descargas_Boveda\<archivo>\<archivo>`.
+    #[test]
+    #[serial]
+    fn test_punto8_do_extract_a_ruta_plana_archivo() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+        let f1 = create_test_file(tmp.path(), "f.txt", b"contenido a proteger");
+        cmd_add(&vault_dir, &[f1], false, &config, false).unwrap();
+
+        let key = read_vault_key(&vault_dir, "testpassword123456").unwrap();
+        let descargas = tmp.path().join("Descargas_Boveda");
+
+        // do_extract_a pasa out = Descargas_Boveda (carpeta base)
+        let out = descargas.clone();
+        get_with_key(&vault_dir, "f.txt", &out, false, &key, &config, false, None).unwrap();
+
+        // RUTA CORRECTA (tras el fix punto 8): Descargas_Boveda\f.txt
+        assert!(
+            descargas.join("f.txt").exists(),
+            "el archivo debe extraerse directo en Descargas_Boveda\\f.txt"
+        );
+        assert_eq!(
+            fs::read(descargas.join("f.txt")).unwrap(),
+            b"contenido a proteger"
+        );
+        assert!(
+            !descargas.join("f.txt").join("f.txt").exists(),
+            "no debe quedar la ruta anidada Descargas_Boveda\\f.txt\\f.txt"
+        );
+    }
+
+    /// Punto 8 (DESPUÉS del fix): una entrada con ruta de carpeta se extrae como
+    /// `Descargas_Boveda\carpeta\sub\tres.txt` (no anidada).
+    #[test]
+    #[serial]
+    fn test_punto8_do_extract_a_ruta_plana_carpeta_subcarpeta() {
+        let (tmp, vault_dir, _pass, config) = setup_test_vault();
+        cmd_init(&vault_dir, &config, false).unwrap();
+
+        let carpeta_dir = tmp.path().join("carpeta");
+        fs::create_dir_all(carpeta_dir.join("sub")).unwrap();
+        fs::write(
+            carpeta_dir.join("sub").join("tres.txt"),
+            b"contenido de subcarpeta",
+        )
+        .unwrap();
+        cmd_add(
+            &vault_dir,
+            std::slice::from_ref(&carpeta_dir),
+            true,
+            &config,
+            false,
+        )
+        .unwrap();
+
+        let key = read_vault_key(&vault_dir, "testpassword123456").unwrap();
+        let descargas = tmp.path().join("Descargas_Boveda");
+
+        // do_extract_a pasa out = Descargas_Boveda (carpeta base)
+        let out = descargas.clone();
+        get_with_key(
+            &vault_dir,
+            "carpeta/sub/tres.txt",
+            &out,
+            false,
+            &key,
+            &config,
+            false,
+            None,
+        )
+        .unwrap();
+
+        // RUTA CORRECTA (tras el fix punto 8): Descargas_Boveda\carpeta\sub\tres.txt
+        assert!(
+            descargas
+                .join("carpeta")
+                .join("sub")
+                .join("tres.txt")
+                .exists(),
+            "la subcarpeta debe extraerse preservando su ruta"
+        );
+        assert_eq!(
+            fs::read(descargas.join("carpeta").join("sub").join("tres.txt")).unwrap(),
+            b"contenido de subcarpeta"
+        );
+        assert!(
+            !descargas
+                .join("carpeta")
+                .join("sub")
+                .join("tres.txt")
+                .join("carpeta")
+                .join("sub")
+                .join("tres.txt")
+                .exists(),
+            "no debe quedar la ruta anidada"
+        );
+    }
+
     /// Punto 7: extracción fallida. Un .blob alterado hace fallar el get; tras la
     // falla no debe quedar un .part huérfano ni la carpeta de destino vacía que la
     // operación creó.

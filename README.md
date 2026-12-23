@@ -136,12 +136,6 @@ Autocompletado para PowerShell:
   mantenidos o yaqueteados sin fix disponible. Ninguna es dependencia directa
   declarada en `Cargo.toml`; no se actualizó el árbol de dependencias para no
   arriesgar la compilación de eframe/egui sin consenso.
-- Al extraer un archivo a `Descargas_Boveda` desde la GUI, el archivo puede
-  quedar anidado como `Descargas_Boveda\<archivo>\<archivo>`: `do_extract_a`
-  pasa `Descargas_Boveda\<archivo>` como carpeta de salida y `get_with_key`
-  vuelve a unir el nombre del archivo. Documentado y con propuesta de fix
-  (pasar la carpeta de descargas directamente como `out` a `get_with_key`);
-  **no aplicado**, pendiente de confirmación.
 - La interfaz gráfica no se ha podido comprobar visualmente en este entorno
   (no hay display disponible); el contraste del tema oscuro no está verificado
   a nivel AA ni se ha sometido a una auditoría de accesibilidad.

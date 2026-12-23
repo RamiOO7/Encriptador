@@ -1595,10 +1595,13 @@ impl BovedaApp {
         thread::spawn(move || {
             let result = (move || -> Result<String> {
                 let out_path = extract_dir.join(&name);
+                // Punto 8: pasamos la carpeta base como destino; get_with_key
+                // une el nombre del archivo internamente, evitando
+                // Descargas_Boveda\<archivo>\<archivo>.
                 get_with_key(
                     &vault_path,
                     &name,
-                    &out_path,
+                    &extract_dir,
                     false,
                     &key,
                     &config,

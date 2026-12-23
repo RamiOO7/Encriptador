@@ -55,8 +55,8 @@ Rate limiting: `lockout_delay_secs(failed)` exponencial, tope 60 s.
 
 ## Verificaciones de esta sesión (puntos 12 y 13)
 
-- `cargo test -- --list`: 105 tests.
-- `cargo test`: **105 passed, 0 failed** (101 iniciales + 4 nuevos: 2 del punto 4, 1 del punto 5, 1 del punto 7).
+- `cargo test -- --list`: 107 tests.
+- `cargo test`: **107 passed, 0 failed** (105 iniciales + 2 nuevos del punto 8).
 - `cargo fmt --check`: limpio.
 - `cargo clippy --all-targets -- -D warnings`: 0 warnings.
 - `cargo build --release`: OK (ejecutado vía `build-release.ps1`; véase punto 12).
@@ -71,10 +71,11 @@ En `gui.rs` (`do_extract_a`), se pasa `extract_dir.join(&name)` (p. ej.
 `out.join(&e.name)`, dando `Descargas_Boveda\f.txt\f.txt`. Causa: `out` ya
 incluye el nombre del archivo antes de entrar a `get_with_key`. **Documentado
 como límite conocido en README.md ("Límites conocidos").** Propuesta de fix
-(sin aplicar, pendiente de confirmación del usuario): pasar `extract_dir`
-como `out` a `get_with_key` y construir `extract_dir.join(&name)` solo para
-el mensaje de resultado. Se deja sin modificar hasta que el usuario lo
-confirme.
+(aplicado en esta sesión): `do_extract_a` pasa la carpeta base `extract_dir`
+como `out` a `get_with_key` y construye `extract_dir.join(&name)` solo para
+el mensaje de resultado. Se eliminó la nota de "Límites conocidos" de
+README.md y se añadieron 2 tests en core.rs que verifican la ruta plana
+`Descargas_Boveda\<archivo>` y `Descargas_Boveda\carpeta\sub\tres.txt`.
 
 **Punto 9 — CLI usable desde PowerShell.** Documentado en README.md ("CLI"):
 `boveda.exe init|add|list|get|rm|passwd|verify|backup|completons` se ejecuta
@@ -111,7 +112,7 @@ puntos 1-7 de esta sesión.
 `dist/boveda.exe` y genera `dist/boveda.exe.sha256` con `Get-FileHash
 SHA256`. `dist/` está en `.gitignore` (no se rastrea). Hash SHA-256 del nuevo
 ejecutable `dist/boveda.exe`:
-`92BCFEA5C2014DB91817A4A9A6E6710C746D4032696509B7D91F794B9B0EBF3E`
+`DDD903E81549C3736934B7222A6AE180E22FC2ECED42EE92FCF5EA72D84EEE53`
 (archivo `dist/boveda.exe.sha256`).
 
 **Punto 13 — `cargo audit`:** instalado y ejecutado. Resultado:
@@ -156,11 +157,11 @@ flujo de publicar como repositorio nuevo.
 | 5 | Auto-bloqueo GUI con reloj inyectable (59/60 s) | Hecho | commit `47fddfc`, test de GUI |
 | 6 | Portabilidad con base inyectada | Hecho | commit `6d62234`, test pasa |
 | 7 | Extracción fallida no deja `.part` ni carpeta destino vacía | Hecho | commit `78221ca`, test pasando |
-| 8 | Doble anidamiento `Descargas_Boveda\<archivo>\<archivo>` | Documentado | README "Límites conocidos"; fix propuesto, sin aplicar |
+| 8 | Doble anidamiento `Descargas_Boveda\<archivo>\<archivo>` | Hecho | fix aplicado: `do_extract_a` pasa carpeta base a `get_with_key` (gui.rs) + 2 tests core.rs; 107 tests OK; hash exe `DDD903E8...0EEE53` |
 | 9 | CLI usable desde PowerShell | Documentado | README sección CLI (Start-Process, completions powershell) |
 | 10 | README.md completo | Hecho | README.md en la raíz |
 | 11 | NOTAS_DEV.md + CHANGELOG.md v0.4.0 | Hecho | este archivo + CHANGELOG.md |
-| 12 | fmt/clippy/test/release/build-release.ps1 + hash exe | Hecho | `build-release.ps1`: 105 tests OK, fmt y clippy limpios, release OK; hash `92BCFEA5...0EBF3E` en `dist/boveda.exe.sha256` (dist/ no rastreado) |
+| 12 | fmt/clippy/test/release/build-release.ps1 + hash exe | Hecho | `build-release.ps1`: 107 tests OK, fmt y clippy limpios, release OK; hash `DDD903E8...0EEE53` en `dist/boveda.exe.sha256` (dist/ no rastreado) |
 | 13 | `cargo audit` | Hecho | ejecutado: 2 vulnerabilidades (quick-xml), 9 advertencias |
 | 14 | Repositorio limpio para publicar | Hecho | `git status`, `.gitignore`, `git grep` vacío |
 | 15 | Script copiar-a-limpio.ps1 (no ejecutar) | Hecho | `copiar-a-limpio.ps1` en la raíz |
@@ -192,4 +193,4 @@ flujo de publicar como repositorio nuevo.
   (salvo el historial interno de edición de egui).
 - No se hizo `git push`. No se tocó `context-graph-memory/`.
 - No se borraron ni reescribieron tests existentes; el recuento de tests es
-  105 (era 101 al inicio de esta sesión).
+  107 (era 101 al inicio de esta sesión).

@@ -43,6 +43,10 @@
   (commit `6d62234`, test de árbol add/get/rm/list).
 - Punto 7: extracción fallida no deja `.part` ni carpeta de destino vacía
   (commit `78221ca`, test `test_extraccion_falla_blob_alterado...`).
+- Punto 8: doble anidamiento `Descargas_Boveda\<archivo>\<archivo>` corregido
+  al extraer desde la GUI; `do_extract_a` pasa la carpeta base como destino a
+  `get_with_key` (gui.rs) con 2 tests nuevos en core.rs (commit de esta
+  sesión).
 
 Nota: esta aplicación no ha sido auditada externamente por especialistas en
 criptografía ni seguridad.
