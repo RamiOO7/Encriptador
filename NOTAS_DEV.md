@@ -2,7 +2,7 @@
 
 Versión: **0.4.0** (pendiente de publicación en GitHub)
 Rama: `main` — git user: `RamiOO7`
-Último commit: `78221ca Punto 7: extracción fallida no deja .part ni carpeta destino vacía (evidencia)`
+Último commit: `8ab6f56 Punto 8: corregir doble anidamiento al extraer a Descargas_Boveda (evidencia)`
 
 Este archivo resume lo implementado y lo que no se ha podido comprobar en el
 proyecto "Bóveda Cifrada" (Rust, eframe 0.29 + egui 0.29 + rfd 0.13, CLI con
