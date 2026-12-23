@@ -171,6 +171,8 @@ pub(crate) struct BovedaApp {
     // Rate limiting (fallos de desbloqueo)
     failed_attempts: u32,
     locked_until: Option<Instant>,
+    /// Reloj inyectable para pruebas de rate limiting y auto-bloqueo sin tiempo real.
+    now_fn: Box<dyn Fn() -> Instant>,
 
     // Descargas
     downloads: Vec<DownloadFile>,
@@ -253,6 +255,7 @@ impl Default for BovedaApp {
             extract_dir: None,
             failed_attempts: 0,
             locked_until: None,
+            now_fn: Box::new(Instant::now),
             downloads: Vec::new(),
             selected_download: None,
             selected_files: Vec::new(),
@@ -640,7 +643,7 @@ impl BovedaApp {
                         // desbloqueo se deshabilita y muestra una cuenta atrás.
                         let bloqueo_restante = self
                             .locked_until
-                            .map(|until| until.saturating_duration_since(Instant::now()))
+                            .map(|until| until.saturating_duration_since((self.now_fn)()))
                             .unwrap_or(Duration::ZERO);
                         let bloqueado = !bloqueo_restante.is_zero();
                         let btn_texto: String = if bloqueado {
@@ -760,7 +763,7 @@ impl BovedaApp {
         // Rate limiting: si estamos en periodo de bloqueo, este intento cuenta
         // como otro fallo y extiende el bloqueo sin probar la contraseña.
         if let Some(until) = self.locked_until {
-            let now = Instant::now();
+            let now = (self.now_fn)();
             let remaining = until.saturating_duration_since(now);
             if !remaining.is_zero() {
                 self.failed_attempts += 1;
@@ -777,7 +780,7 @@ impl BovedaApp {
             Err(_e) => {
                 self.failed_attempts += 1;
                 let delay = lockout_delay_secs(self.failed_attempts).min(60);
-                self.locked_until = Some(Instant::now() + Duration::from_secs(delay));
+                self.locked_until = Some((self.now_fn)() + Duration::from_secs(delay));
                 self.password = Zeroizing::new(String::new());
                 bail!(
                     "Contraseña incorrecta. Espera {delay} segundos antes de volver a intentarlo."
@@ -3520,6 +3523,74 @@ mod gui_tests {
         app.try_unlock_sync().unwrap();
         assert_eq!(app.failed_attempts, 0);
         assert!(app.locked_until.is_none());
+    }
+
+    /// Punto 3: rate limiting con reloj inyectable, sin esperar tiempo real.
+    /// 8 fallos suben el retardo (tope 60 s); intento durante bloqueo (incluso
+    /// con clave correcta) se rechaza y extiende; tras expiracion + acierto,
+    /// contador a 0 y sin bloqueo.
+    #[test]
+    fn test_gui_rate_limite_reloj_inyectable_sin_tiempo_real() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let (_tmp, _vault_dir, mut app) = setup_ordenacion();
+        app.screen = Screen::Unlock;
+        let clave_correcta = "testpassword123456";
+
+        // Reloj inyectable: avanza solo cuando movemos la variable simulada.
+        let simulado = Arc::new(AtomicU64::new(0));
+        let simulado_c = simulado.clone();
+        let inicio = Instant::now();
+        let ahora = move || inicio + Duration::from_secs(simulado_c.load(Ordering::Relaxed));
+        app.now_fn = Box::new(ahora);
+
+        // 8 fallos consecutivos: el retardo sube y se topa en 60 s.
+        for _ in 0..8 {
+            app.password = Zeroizing::new("incorrecta".to_string());
+            app.try_unlock_sync().unwrap_err();
+        }
+        assert_eq!(app.failed_attempts, 8);
+        assert!(app.locked_until.is_some());
+
+        // Retardo tras 8 fallos: tope 60 s, nunca supera 60.
+        let ahora_val = (app.now_fn)();
+        let restante = app
+            .locked_until
+            .unwrap()
+            .saturating_duration_since(ahora_val);
+        assert!(
+            restante <= Duration::from_secs(60),
+            "el retardo nunca debe superar 60 s, fue {restante:?}"
+        );
+        assert!(
+            restante >= Duration::from_secs(60),
+            "tras 8 fallos el retardo debe ser 60 s (tope), fue {restante:?}"
+        );
+        // Bloqueo activo => boton Desbloquear deshabilitado con cuenta atras.
+        assert!(
+            restante > Duration::ZERO,
+            "debe haber cuenta atras en marcha"
+        );
+
+        // Intento durante el bloqueo con la clave correcta: rechazado por rate
+        // limiting sin probar la contraseña; cuenta como otro fallo y extiende.
+        app.password = Zeroizing::new(clave_correcta.to_string());
+        let err = app.try_unlock_sync().unwrap_err();
+        assert!(
+            err.to_string().contains("Demasiados intentos fallidos"),
+            "esperado rate limiting, obtuve: {}",
+            err
+        );
+        assert_eq!(app.failed_attempts, 9);
+
+        // Avanzar el reloj simulado mas alla del bloqueo para que expire.
+        simulado.store(300, Ordering::Relaxed);
+        app.password = Zeroizing::new(clave_correcta.to_string());
+        app.try_unlock_sync().unwrap(); // bloqueo expirado: acierto
+        assert_eq!(app.failed_attempts, 0, "tras acierto contador vuelve a 0");
+        assert!(app.locked_until.is_none(), "tras acierto no hay bloqueo");
     }
 
     #[test]
