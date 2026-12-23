@@ -102,10 +102,46 @@ ejecutable (`boveda_datos`).
 Opciones globales: `-d <carpeta>`, `--dry-run`, `-v`, `--quiet`,
 `--no-progress`, `--no-interactive`, `--gui`.
 
+### Uso desde PowerShell
+
+El ejecutable de release usa `windows_subsystem = "windows"` (no abre
+consola propia), pero al invocar un subcomando adjunta su salida a la consola
+padre, por lo que se puede usar directamente desde PowerShell:
+
+```powershell
+.\boveda.exe init
+.\boveda.exe add .\foto.jpg
+.\boveda.exe list
+.\boveda.exe get foto.jpg --out .\Descargas_Boveda
+.\boveda.exe verify
+```
+
+Para forzar una ventana visible:
+
+```powershell
+Start-Process -Wait -NoNewWindow -FilePath .\boveda.exe -ArgumentList 'init'
+```
+
+Autocompletado para PowerShell:
+
+```powershell
+.\boveda.exe completions powershell
+```
+
 ## Límites conocidos
 
-- `cargo audit` no está instalado en el entorno de desarrollo y no se pudo
-  ejecutar.
+- `cargo audit` está instalado y se ejecutó: reporta **2 vulnerabilidades** en
+  `quick-xml` 0.30.0 (dependencia transitiva, probablemente vía `image`),
+  parcheadas en `quick-xml >= 0.41.0`, y **9 advertencias** de crates no
+  mantenidos o yaqueteados sin fix disponible. Ninguna es dependencia directa
+  declarada en `Cargo.toml`; no se actualizó el árbol de dependencias para no
+  arriesgar la compilación de eframe/egui sin consenso.
+- Al extraer un archivo a `Descargas_Boveda` desde la GUI, el archivo puede
+  quedar anidado como `Descargas_Boveda\<archivo>\<archivo>`: `do_extract_a`
+  pasa `Descargas_Boveda\<archivo>` como carpeta de salida y `get_with_key`
+  vuelve a unir el nombre del archivo. Documentado y con propuesta de fix
+  (pasar la carpeta de descargas directamente como `out` a `get_with_key`);
+  **no aplicado**, pendiente de confirmación.
 - La interfaz gráfica no se ha podido comprobar visualmente en este entorno
   (no hay display disponible); el contraste del tema oscuro no está verificado
   a nivel AA ni se ha sometido a una auditoría de accesibilidad.
